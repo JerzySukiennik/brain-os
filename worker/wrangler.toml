@@ -12,3 +12,11 @@ id = "bbe9435a26794af4afcb4ca7fe11cd9f"
 binding = "DB"
 database_name = "brain-os"
 database_id = "1568d283-1c4a-48a0-8f1c-2dbe8809d336"
+
+[[durable_objects.bindings]]
+name = "PETITE"
+class_name = "Petite"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Petite"]

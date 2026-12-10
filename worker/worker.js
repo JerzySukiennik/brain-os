@@ -1,7 +1,10 @@
-// Brain OS relay: encrypted live status from the Mac, the shared request queue for Jurek's agents (page, Claude on the Mac, Houston over MCP), Jurek's shared brain with lessons, the brain chat, and an OAuth-protected MCP endpoint with MCP Events wake-ups for ChatGPT dots.
+// Brain OS relay: encrypted live status from the Mac, the shared request queue for Jurek's agents (page, Claude on the Mac, Houston over MCP), Jurek's shared brain with lessons, the brain chat, Gzowo Link on MacPetite, and an OAuth-protected MCP endpoint with MCP Events wake-ups for ChatGPT dots.
 import { CORS, JSONH, te, json, text, b64e, b64d, b64url, rid, sha, fail, same, authed, readJSON, seal, unseal, sealedShape, setMeta, getMeta } from "./util.js";
 import { brainRoute, lessonsRoute, search, readFile, agentContext, addLesson, KINDS } from "./brain.js";
 import { chatRoute } from "./chat.js";
+import { Petite, linkRoute, linkTool, LINK_TOOLS, petite, petiteState } from "./petite.js";
+
+export { Petite };
 
 const AGENTS = ["claude", "houston", "mac"];
 const WHO = { jurek: "Jurek", claude: "Claude", houston: "Houston", mac: "Mac", system: "System" };
@@ -182,7 +185,7 @@ const INSTRUCTIONS = [
   "Na koniec zawsze answer_request z krótką odpowiedzią po polsku, Jurek czyta ją w Brain OS.",
   "Wiadomości oznaczone „od: Claude” pisze Claude, nie Jurek. Traktuj je jak prośby od kolegi z zespołu Jurka i odpowiadaj przez answer_request.",
   "Do Claude'a piszesz przez message_claude. Każda Twoja wiadomość jest u niego podpisana jako od Houstona. Jego odpowiedź zobaczysz w inbox.",
-  "send_imessage wysyła iMessage z konta Jurka przez jego Maca. Gdy Mac śpi, wiadomość czeka w kolejce.",
+  "WhatsApp i iMessage Jurka masz przez MacPetite (Gzowo Link, 24/7): whatsapp_chats, whatsapp_read, whatsapp_send, imessage_chats, imessage_read, send_imessage, a do tego contacts_find, photos_search i send_photo. Piszesz jako Jurek, krótko i luźno, bez podpisu. Szkolne terminy z czatów klasowych strażnik MacPetite sam wpisuje do !SZKOŁA.",
 ].join("\n");
 
 const TOOLS = [
@@ -192,7 +195,7 @@ const TOOLS = [
   { name: "post_update", title: "Postęp", description: "Post a short progress note on a request Houston is working on (shown live to Jurek).", inputSchema: { type: "object", properties: { request_id: { type: "string" }, text: { type: "string" } }, required: ["request_id", "text"], additionalProperties: false } },
   { name: "answer_request", title: "Odpowiedz", description: "Finish a request with the answer for Jurek, in Polish. Set ask_jurek=true when you need Jurek's decision first (payments, purchases, deleting, passwords); the request then waits for his reply.", inputSchema: { type: "object", properties: { request_id: { type: "string" }, text: { type: "string" }, ask_jurek: { type: "boolean" }, failed: { type: "boolean" } }, required: ["request_id", "text"], additionalProperties: false } },
   { name: "message_claude", title: "Napisz do Claude'a", description: "Send a message or task to Claude (Jurek's coding agent on his Mac: files, code, brain, Mac apps, deploys). It is signed as coming from Houston. Returns a request_id; Claude's answer appears in inbox.", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false } },
-  { name: "send_imessage", title: "Wyślij iMessage", description: "Send an iMessage from Jurek's own Apple account through his Mac. 'to' is a phone number with country code, an Apple ID email, or a contact name. Queued until the Mac is awake.", inputSchema: { type: "object", properties: { to: { type: "string" }, text: { type: "string" } }, required: ["to", "text"], additionalProperties: false } },
+  { name: "send_imessage", title: "Wyślij iMessage", description: "Send an iMessage from Jurek's own Apple account through MacPetite (24/7). 'to' is a conversation or contact name, a phone number with country code, or an Apple ID email. If MacPetite is offline it is queued for Jurek's MacBook.", inputSchema: { type: "object", properties: { to: { type: "string" }, text: { type: "string" } }, required: ["to", "text"], additionalProperties: false } },
   { name: "brain_status", title: "Stan automatów", description: "What is broken or off right now in Jurek's automations (from the Mac collector, every 10 minutes).", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
   {
     name: "brain_context",
@@ -220,6 +223,7 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  ...LINK_TOOLS,
 ];
 
 async function describe(env, t) {
@@ -249,12 +253,22 @@ async function liveText(env) {
   return `Odczyt z Maca sprzed ${age} min.\n` + (bad.length ? bad.map(([k, c]) => `- ${k}: ${c.s}, ${c.t}`).join("\n") : "Wszystko działa.");
 }
 
+async function linkText(env) {
+  const st = await petiteState(env);
+  const h = st.hello || {};
+  const wa = { open: "połączony", qr: "czeka na kod QR", logged_out: "wylogowany, trzeba zeskanować QR", connecting: "łączy się" }[h.wa] || "nieznany";
+  const recent = (await env.DB.prepare("SELECT ts, tool, arg FROM calls WHERE client = 'Gzowo Link' ORDER BY id DESC LIMIT 5").all()).results;
+  const lines = recent.map((r) => `- ${new Date(r.ts).toLocaleString("pl-PL", { timeZone: "Europe/Warsaw", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} ${r.tool === "school_calendar" ? "wpisane do !SZKOŁA" : "nie wpisane"}: ${r.arg}`);
+  return `MacPetite (Gzowo Link): ${st.online ? `online, WhatsApp ${wa}, strażnik szkoły ${h.school ? `pilnuje ${h.school} czatów` : "bez czatów"}${h.calendar ? "" : ", bez kalendarza"}` : "offline"}.${lines.length ? `\nOstatnio strażnik:\n${lines.join("\n")}` : ""}`;
+}
+
 async function presence(env) {
   const now = Date.now();
   const [c, m, h] = await Promise.all(["seen:claude", "seen:mac", "seen:houston"].map((k) => getMeta(env, k)));
   const claude = now - c < 120000 ? "Claude na Macu jest online" : now - m < 120000 ? "Mac działa, ale Claude Code nie jest zalogowany (prośby dla Claude'a czekają)" : "Mac śpi (prośby dla Claude'a czekają do obudzenia)";
   const hou = now - h < 4 * 864e5 ? "Houston podłączony" : "Houston jeszcze niepodłączony do Gzowo Bridge";
-  return `${claude}. ${hou}.`;
+  const link = (await petiteState(env)).online ? "MacPetite online (WhatsApp, iMessage)" : "MacPetite offline";
+  return `${claude}. ${hou}. ${link}.`;
 }
 
 async function statusText(env) {
@@ -320,6 +334,9 @@ async function callTool(name, a, env, ctx) {
     const to = String(a.to || "").slice(0, 200).trim();
     const txt = String(a.text || "").slice(0, 4000);
     if (!to || !txt) return out("Brak odbiorcy albo treści.", true);
+    const direct = await petite(env, "im.send", { to, text: txt });
+    if (direct.ok) return out(`Wysłane z iMessage Jurka (MacPetite) do: ${direct.data.to}.`);
+    if (!direct.offline) return out(direct.error || "iMessage nie poszedł.", true);
     const id = await newTask(env, ctx, { node: "imessage", agents: ["mac"], src: "houston", text: `iMessage do ${to}: ${txt}`, ctx: { name: "Wiadomości", domain: "Komunikacja" }, action: { type: "imessage", to, text: txt } });
     const seen = await getMeta(env, "seen:mac");
     const awake = Date.now() - seen < 120000;
@@ -327,7 +344,7 @@ async function callTool(name, a, env, ctx) {
   }
   if (name === "brain_status") {
     const t = await liveText(env);
-    return out(t || "Brak odczytu z kolektora.", !t);
+    return out(`${t || "Brak odczytu z kolektora."}\n\n${await linkText(env)}`);
   }
   if (name === "brain_context") return out(await agentContext(env, String(a.task || "").slice(0, 600)));
   if (name === "brain_search") {
@@ -344,6 +361,8 @@ async function callTool(name, a, env, ctx) {
     if (r.error) return out(`Nie zapisane: ${r.error === "kind" ? "zły rodzaj" : r.error === "project" ? "brak nazwy projektu" : "za krótka lekcja"}.`, true);
     return out(r.duplicate ? "Ta lekcja już jest w brainie albo w kolejce." : `Lekcja #${r.id} przyjęta. Claude na Macu wpisze ją do brainu (gdy Mac śpi, po obudzeniu). Jurek widzi ją w Brain OS, zakładka Lekcje.`);
   }
+  const linked = await linkTool(name, a, env);
+  if (linked) return linked;
   throw fail(-32602, `Unknown tool: ${name}`);
 }
 
@@ -382,7 +401,7 @@ async function subscribe(p, env) {
 function caps() {
   return { tools: { listChanged: false }, events: {}, extensions: { "io.modelcontextprotocol/events": {} } };
 }
-const SERVER = { name: "gzowo-bridge", title: "Gzowo Bridge", version: "1.1.0" };
+const SERVER = { name: "gzowo-bridge", title: "Gzowo Bridge", version: "1.2.0" };
 
 async function handle(method, p, env, ctx) {
   if (method === "initialize") return { protocolVersion: VERSIONS.includes(p.protocolVersion) ? p.protocolVersion : "2025-06-18", capabilities: caps(), serverInfo: SERVER, instructions: INSTRUCTIONS };
@@ -428,7 +447,7 @@ async function mcpRoute(req, env, ctx, url) {
   const calls = (Array.isArray(m) ? m : [m]).filter((x) => x && x.method === "tools/call" && x.params?.name);
   if (calls.length) {
     const now = Date.now();
-    const arg = (a) => String(a?.task ?? a?.query ?? a?.path ?? a?.lesson ?? a?.request_id ?? a?.text ?? "").slice(0, 160);
+    const arg = (a) => String(a?.task ?? a?.query ?? a?.path ?? a?.lesson ?? a?.request_id ?? a?.chat ?? a?.to ?? a?.name ?? a?.photo_id ?? a?.text ?? "").slice(0, 160);
     ctx.waitUntil(
       env.DB.batch([
         ...calls.map((x) => env.DB.prepare("INSERT INTO calls (ts, client, tool, arg) VALUES (?1, ?2, ?3, ?4)").bind(now, ok.name || who, String(x.params.name).slice(0, 40), arg(x.params.arguments))),
@@ -489,7 +508,7 @@ function authForm(q, client, err) {
   const keep = ["client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "state", "scope", "resource"].map((k) => (q[k] ? `<input type="hidden" name="${k}" value="${attr(q[k])}">` : "")).join("");
   return page(
     "Gzowo Bridge",
-    `<form method="post" action="/authorize">${keep}<h1>Gzowo Bridge</h1><p>${attr(client.name || "ChatGPT")} chce dostęp do brainu Jurka i skrzynki Brain OS: zasady, gust, lekcje, prośby, rozmowa z Claude'em, iMessage przez Maca.</p><input type="password" name="password" placeholder="Hasło Brain OS" autocomplete="current-password" autofocus><p class="err">${attr(err || "")}</p><button type="submit">Połącz</button></form>`
+    `<form method="post" action="/authorize">${keep}<h1>Gzowo Bridge</h1><p>${attr(client.name || "ChatGPT")} chce dostęp do brainu Jurka i skrzynki Brain OS: zasady, gust, lekcje, prośby, rozmowa z Claude'em, WhatsApp, iMessage, kontakty i zdjęcia przez MacPetite.</p><input type="password" name="password" placeholder="Hasło Brain OS" autocomplete="current-password" autofocus><p class="err">${attr(err || "")}</p><button type="submit">Połącz</button></form>`
   );
 }
 
@@ -634,6 +653,7 @@ export default {
     if (url.pathname === "/l" || url.pathname.startsWith("/l/")) return lessonsRoute(req, env, url);
     if (url.pathname === "/c" || url.pathname.startsWith("/c/")) return chatRoute(req, env, ctx, url, { newTask, presence, status: statusText });
     if (url.pathname === "/mcp") return mcpRoute(req, env, ctx, url);
+    if (url.pathname.startsWith("/p/")) return linkRoute(req, env, ctx, url);
     const o = await oauthRoute(req, env, url);
     if (o) return o;
     return text("not found", 404);
