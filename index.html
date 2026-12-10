@@ -7,10 +7,10 @@
 <meta name="theme-color" content="#0b0b0c">
 <title>Brain OS</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0b0c'/%3E%3Cg fill='none' stroke='%23f5f5f7' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath d='M16 5v22M6.5 10.5l19 11M6.5 21.5l19-11'/%3E%3Cpath d='M16 10.5l4.8 2.7v5.6L16 21.5l-4.8-2.7v-5.6z'/%3E%3C/g%3E%3C/svg%3E">
-<link rel="stylesheet" href="app.css?v=2">
-<script type="module" src="app.js?v=2"></script>
+<link rel="stylesheet" href="app.css?v=3">
+<script type="module" src="app.js?v=3"></script>
 </head>
-<body data-theme="grafit" data-icons="color">
+<body data-theme="grafit" data-icons="color" data-mode="map">
 <div id="lock" class="lock">
   <form id="lockForm" class="lock-card" autocomplete="on" onsubmit="return false">
     <svg class="lock-mark" viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M32 6v52M9.5 19l45 26M9.5 45l45-26"/><path d="M32 18l12.1 7v14L32 46l-12.1-7V25z"/><path d="M32 26l5.2 3v6L32 38l-5.2-3v-6z"/></g></svg>
@@ -26,12 +26,15 @@
     <div class="bar-left">
       <svg class="bar-mark" viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M32 6v52M9.5 19l45 26M9.5 45l45-26"/><path d="M32 18l12.1 7v14L32 46l-12.1-7V25z"/></g></svg>
       <b>Brain OS</b>
-      <button class="bar-btn" data-act="overview">Przegląd</button>
       <button class="bar-btn" data-act="theme" id="btnTheme">Motyw: Grafit</button>
       <button class="bar-btn" data-act="icons" id="btnIcons">Ikony: Kolor</button>
       <button class="bar-btn" data-act="full">Pełny ekran</button>
       <button class="bar-btn" data-act="lock">Zablokuj</button>
     </div>
+    <nav class="seg" id="seg" aria-label="Widok">
+      <button data-view="map">Mapa</button><button data-view="chat">Czat</button><button data-view="brain">Brain</button><button data-view="lessons">Lekcje</button>
+      <i class="seg-pill" aria-hidden="true"></i>
+    </nav>
     <div class="bar-right">
       <span id="liveBadge" class="live-badge"><i></i><span>brak odczytu</span></span>
       <span id="clockDate"></span>
@@ -50,6 +53,8 @@
     </div>
   </main>
   <aside class="panel" id="panel"><div class="panel-in" id="panelIn"></div></aside>
+  <aside class="nav" id="nav"></aside>
+  <main class="view" id="view"></main>
 </div>
 </body>
 </html>

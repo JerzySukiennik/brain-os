@@ -1,17 +1,22 @@
-// Brain OS agent on the Mac: races for queue requests Claude can do (runs Claude Code headless with the request and the map context, resumes the same session on replies) and sends queued iMessages from Jurek's account.
+// Brain OS agent on the Mac: races for queue requests Claude can do (runs Claude Code headless with the request and the map context, resumes the same session on replies), sends queued iMessages from Jurek's account, writes incoming lessons into the brain and keeps the cloud copy of the brain in sync.
 import { spawn, execFile } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, basename } from "node:path";
 import { api, openTask, loadMap, event, HOME } from "./bridge.mjs";
+import { syncBrain } from "./brainsync.mjs";
+import { processLessons } from "./lessons.mjs";
 
 const CLAUDE = "/usr/local/bin/claude";
 const CWD = join(homedir(), "Downloads/AI/Claude/Projects");
 const SESS = join(HOME, "sessions.json");
 const LOG = join(HOME, "agent.log");
 const POLL = 5000;
+const SYNC_EVERY = 60000;
+const LESSON_EVERY = 15000;
 const MAX_RUN = 25 * 60 * 1000;
 const ONCE = process.argv.includes("--once");
+const CHILD_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("ANTHROPIC_")));
 const ST = { live: "działa samo", ondemand: "na żądanie", rare: "rzadko używane", idle: "chodzi na próżno", manual: "ręcznie", sleep: "uśpione", dead: "martwe", wait: "czeka" };
 
 const sessions = existsSync(SESS) ? JSON.parse(readFileSync(SESS, "utf8")) : {};
@@ -89,7 +94,7 @@ function runClaude(prompt, resume, onTool) {
   return new Promise((resolve) => {
     const args = ["-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"];
     if (resume) args.push("--resume", resume);
-    const p = spawn(CLAUDE, args, { cwd: CWD, env: process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const p = spawn(CLAUDE, args, { cwd: CWD, env: CHILD_ENV, stdio: ["ignore", "pipe", "pipe"] });
     let buf = "";
     let err = "";
     let result = null;
@@ -246,7 +251,7 @@ let authOk = false;
 let authAt = 0;
 function checkAuth() {
   return new Promise((resolve) =>
-    execFile(CLAUDE, ["auth", "status", "--json"], { timeout: 20000 }, (err, out) => {
+    execFile(CLAUDE, ["auth", "status", "--json"], { timeout: 20000, env: CHILD_ENV }, (err, out) => {
       let ok = false;
       try {
         ok = JSON.parse(out).loggedIn === true;
@@ -257,6 +262,30 @@ function checkAuth() {
       resolve(ok);
     })
   );
+}
+
+let brainBusy = false;
+let syncAt = 0;
+let lessonAt = 0;
+async function brainTick() {
+  if (brainBusy) return;
+  brainBusy = true;
+  try {
+    const now = Date.now();
+    let changed = 0;
+    if (now - lessonAt >= LESSON_EVERY) {
+      lessonAt = now;
+      changed = await processLessons(log);
+    }
+    if (changed || now - syncAt >= SYNC_EVERY) {
+      syncAt = now;
+      await syncBrain(log);
+    }
+  } catch (e) {
+    log("brain", e.message);
+  } finally {
+    brainBusy = false;
+  }
 }
 
 async function tick() {
@@ -286,10 +315,11 @@ async function tick() {
 
 log("start", ONCE ? "once" : "loop");
 if (ONCE) {
-  await tick();
+  await Promise.all([tick(), brainTick()]);
   while (busy || macBusy.size) await new Promise((r) => setTimeout(r, 500));
 } else {
   for (;;) {
+    brainTick();
     try {
       await tick();
     } catch (e) {

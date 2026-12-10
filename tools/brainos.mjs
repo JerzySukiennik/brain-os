@@ -1,4 +1,4 @@
-// brainos: talk to Jurek's agents through the Brain OS queue from any Claude session. Messages to Houston are signed as coming from Claude.
+// brainos: talk to Jurek's agents through the Brain OS queue from any Claude session (messages to Houston are signed as coming from Claude) and file lessons into the shared brain of all his AIs.
 import { api, seal, openTask, newId } from "./bridge.mjs";
 
 const [cmd, ...rest] = process.argv.slice(2);
@@ -66,6 +66,21 @@ if (cmd === "houston") {
   const seen = r.data.seen || {};
   const ago = (k) => (seen[k] ? `${Math.round((r.data.now - seen[k]) / 60000)} min temu` : "nigdy");
   console.log(`\nOstatnio widziani: Claude ${ago("claude")}, Houston ${ago("houston")}, Mac ${ago("mac")}.`);
+} else if (cmd === "lekcja") {
+  const kind = flag("--rodzaj") || "zasada";
+  const project = flag("--projekt") || "";
+  const why = flag("--dlaczego") || "";
+  const src = flag("--od") || "claude";
+  const text = rest.join(" ").trim();
+  if (!text) throw new Error('usage: brainos lekcja "treść" [--rodzaj zasada|gust|lekcja|o-mnie|projekt] [--projekt nazwa] [--dlaczego "..."] [--od claude|codex]');
+  const r = await api("/l", { method: "POST", body: { kind, project, text, why, src } });
+  if (!r.ok) throw new Error(`lekcja ${r.status} ${r.text}`);
+  console.log(r.data.duplicate ? `Ta lekcja już jest (#${r.data.id}).` : `Lekcja #${r.data.id} przyjęta. Agent Brain OS wpisze ją do brainu w kilkanaście sekund (osobny commit), Jurek widzi ją w zakładce Lekcje.`);
+} else if (cmd === "lekcje") {
+  const r = await api("/l");
+  if (!r.ok) throw new Error(`lekcje ${r.status}`);
+  const ST = { new: "czeka", applied: "w brainie", skipped: "już było", failed: "nie wyszło", undo: "cofa się", undone: "cofnięta", stuck: "nie da się cofnąć" };
+  console.log(r.data.lessons.slice(0, Number(rest[0]) || 12).map((l) => `#${l.id} · ${l.src} · ${l.kind}${l.project ? `:${l.project}` : ""} · ${ST[l.status] || l.status}${l.file ? ` · ${l.file}` : ""}\n  ${l.text}`).join("\n") || "Pusto.");
 } else {
-  console.log('brainos houston "treść" [--czekaj SEK] | brainos imessage "odbiorca" "treść" | brainos watek ID | brainos lista [N]');
+  console.log('brainos houston "treść" [--czekaj SEK] | brainos imessage "odbiorca" "treść" | brainos watek ID | brainos lista [N] | brainos lekcja "treść" [--rodzaj R] [--projekt P] [--dlaczego D] | brainos lekcje [N]');
 }

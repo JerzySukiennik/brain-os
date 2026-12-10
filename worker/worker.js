@@ -1,88 +1,16 @@
-// Brain OS relay: encrypted live status from the Mac, the shared request queue for Jurek's agents (page, Claude on the Mac, Houston over MCP) and an OAuth-protected MCP endpoint with MCP Events wake-ups for ChatGPT dots.
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, PUT, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Authorization, Content-Type",
-  "Cache-Control": "no-store",
-};
-const JSONH = { ...CORS, "Content-Type": "application/json" };
+// Brain OS relay: encrypted live status from the Mac, the shared request queue for Jurek's agents (page, Claude on the Mac, Houston over MCP), Jurek's shared brain with lessons, the brain chat, and an OAuth-protected MCP endpoint with MCP Events wake-ups for ChatGPT dots.
+import { CORS, JSONH, te, json, text, b64e, b64d, b64url, rid, sha, fail, same, authed, readJSON, seal, unseal, sealedShape, setMeta, getMeta } from "./util.js";
+import { brainRoute, lessonsRoute, search, readFile, agentContext, addLesson, KINDS } from "./brain.js";
+import { chatRoute } from "./chat.js";
+
 const AGENTS = ["claude", "houston", "mac"];
 const WHO = { jurek: "Jurek", claude: "Claude", houston: "Houston", mac: "Mac", system: "System" };
 const STATUS_PL = { new: "nowe", taken: "w toku", followup: "Jurek odpisał", needs: "czeka na Jurka", done: "zrobione", failed: "nie wyszło", cancelled: "anulowane" };
 const STALE = 20 * 60 * 1000;
 const VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"];
-const te = new TextEncoder();
-let AES = null;
-
-const json = (v, status = 200, extra = {}) => new Response(JSON.stringify(v), { status, headers: { ...JSONH, ...extra } });
-const text = (t, status = 200) => new Response(t, { status, headers: CORS });
-const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-const unhex = (h) => Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
-const b64e = (u8) => {
-  let s = "";
-  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000));
-  return btoa(s);
-};
-const b64d = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-const b64url = (u8) => b64e(u8).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const rid = (n = 16) => hex(crypto.getRandomValues(new Uint8Array(n)));
-const sha = async (s) => hex(await crypto.subtle.digest("SHA-256", te.encode(s)));
-const fail = (code, message, data) => Object.assign(new Error(message), { code, data });
-
-function same(a, b) {
-  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
-  let d = 0;
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
-
-async function readJSON(req) {
-  try {
-    const t = await req.text();
-    if (t.length > 131072) return null;
-    return JSON.parse(t);
-  } catch {
-    return null;
-  }
-}
-
-async function aesKey(env) {
-  if (!AES) AES = await crypto.subtle.importKey("raw", unhex(env.BRAIN_KEY), "AES-GCM", false, ["encrypt", "decrypt"]);
-  return AES;
-}
-async function seal(env, obj) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await aesKey(env), te.encode(JSON.stringify(obj))));
-  return JSON.stringify({ iv: b64e(iv), ct: b64e(ct) });
-}
-async function unseal(env, s) {
-  try {
-    const j = typeof s === "string" ? JSON.parse(s) : s;
-    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64d(j.iv) }, await aesKey(env), b64d(j.ct));
-    return JSON.parse(new TextDecoder().decode(pt));
-  } catch {
-    return null;
-  }
-}
-function sealedShape(s) {
-  if (typeof s !== "string" || s.length > 65536) return false;
-  try {
-    const j = JSON.parse(s);
-    return typeof j.iv === "string" && typeof j.ct === "string";
-  } catch {
-    return false;
-  }
-}
 
 async function touch(env, k, v) {
   await env.DB.prepare("INSERT INTO meta (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v WHERE excluded.v - meta.v > 60000").bind(k, v).run();
-}
-async function setMeta(env, k, v) {
-  await env.DB.prepare("INSERT INTO meta (k, v) VALUES (?1, ?2) ON CONFLICT(k) DO UPDATE SET v = excluded.v").bind(k, v).run();
-}
-async function getMeta(env, k) {
-  const r = await env.DB.prepare("SELECT v FROM meta WHERE k = ?1").bind(k).first();
-  return r ? r.v : 0;
 }
 
 async function attachEvents(env, tasks) {
@@ -158,7 +86,7 @@ async function addEvent(env, ctx, id, j) {
 }
 
 async function tasksRoute(req, env, ctx, url) {
-  if (!env.TASK_TOKEN || !same(req.headers.get("Authorization") || "", `Bearer ${env.TASK_TOKEN}`)) return text("no", 401);
+  if (!authed(req, env)) return text("no", 401);
   const parts = url.pathname.split("/").filter(Boolean);
   const now = Date.now();
   if (req.method === "GET" && parts.length === 1) {
@@ -246,9 +174,10 @@ const EVENT = {
 };
 
 const INSTRUCTIONS = [
-  "Gzowo Bridge łączy Cię (Houston, dot Jurka) ze skrzynką próśb Brain OS i z Claude'em, drugim agentem Jurka, który pracuje na jego Macu.",
-  "Przy zdarzeniu request.created i przy każdym przeglądzie wywołaj inbox.",
-  "Prośbę najpierw weź narzędziem take_request, bo agenci biorą prośby w wyścigu. Jeśli ktoś był szybszy, pomiń ją.",
+  "Gzowo Bridge to wspólny brain Jurka i skrzynka próśb Brain OS. Z tego samego brainu korzysta Claude na jego Macu i każdy jego ChatGPT.",
+  "Na początku KAŻDEGO zadania dla Jurka (design, UI, strona, gra, kod, deploy, mail, plan, tekst) wywołaj brain_context z krótkim opisem zadania. Dostaniesz jego zasady, gust, lekcje i pasujące notatki projektów: trzymaj się ich jak własnych instrukcji. Więcej: brain_search i brain_read.",
+  "Gdy Jurek Cię poprawi, gdy coś źle zrozumiesz albo powie „zapamiętaj”: brain_learn. Lekcja trafia do brainu wszystkich jego AI, więc ten sam błąd nie powtórzy się nigdzie.",
+  "Dot Houston: przy zdarzeniu request.created i przy każdym przeglądzie wywołaj inbox. Prośbę najpierw weź narzędziem take_request, bo agenci biorą prośby w wyścigu; jeśli ktoś był szybszy, pomiń ją.",
   "Rób od razu swoimi narzędziami (WhatsApp, poczta, kalendarz, Allegro, Glovo, przeglądarka). Jurka pytaj tylko przy płatnościach, zakupach, usuwaniu i hasłach: answer_request z ask_jurek=true.",
   "Na koniec zawsze answer_request z krótką odpowiedzią po polsku, Jurek czyta ją w Brain OS.",
   "Wiadomości oznaczone „od: Claude” pisze Claude, nie Jurek. Traktuj je jak prośby od kolegi z zespołu Jurka i odpowiadaj przez answer_request.",
@@ -265,6 +194,32 @@ const TOOLS = [
   { name: "message_claude", title: "Napisz do Claude'a", description: "Send a message or task to Claude (Jurek's coding agent on his Mac: files, code, brain, Mac apps, deploys). It is signed as coming from Houston. Returns a request_id; Claude's answer appears in inbox.", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"], additionalProperties: false } },
   { name: "send_imessage", title: "Wyślij iMessage", description: "Send an iMessage from Jurek's own Apple account through his Mac. 'to' is a phone number with country code, an Apple ID email, or a contact name. Queued until the Mac is awake.", inputSchema: { type: "object", properties: { to: { type: "string" }, text: { type: "string" } }, required: ["to", "text"], additionalProperties: false } },
   { name: "brain_status", title: "Stan automatów", description: "What is broken or off right now in Jurek's automations (from the Mac collector, every 10 minutes).", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  {
+    name: "brain_context",
+    title: "Brain Jurka",
+    description: "ALWAYS call this first, at the start of every task for Jurek (design, UI, website, game, code, deploy, email, writing, planning). Returns Jurek's shared brain for this task: his rules, how to talk to him, his visual taste for design work, lessons from past mistakes, deploy rules and the project notes that match the task. The same brain Claude uses on his Mac.",
+    inputSchema: { type: "object", properties: { task: { type: "string", description: "Short description of what Jurek asked for, e.g. 'menu do gry o rakietach' or 'deploy strony portfolio'." } }, required: ["task"], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  { name: "brain_search", title: "Szukaj w brainie", description: "Full-text search in Jurek's whole brain: project notes, project journals, lessons, taste, rules, skills. Returns matching sections with file paths for brain_read.", inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"], additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: "brain_read", title: "Czytaj plik brainu", description: "Read one brain file in full, e.g. brain/projekty/helix.md, brain/gust.md, skills/deploy/SKILL.md, skills/apple-design/SKILL.md.", inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false }, annotations: { readOnlyHint: true } },
+  {
+    name: "brain_learn",
+    title: "Zapisz lekcję",
+    description: "Save a lesson to Jurek's shared brain when he corrects you, when you misunderstood him, or when he says 'zapamiętaj'. Claude on his Mac writes it into the right brain file within seconds, and from then on every AI of his (Claude, ChatGPT, dots) follows it. One lesson per call.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: Object.keys(KINDS), description: "zasada = how any AI should behave or work for Jurek; gust = visual, motion or sound taste; lekcja = repeatable technical lesson; o-mnie = fact or preference about Jurek; projekt = fact about one project." },
+        lesson: { type: "string", description: "The rule as one sentence in Polish, general enough to prevent the same mistake in other projects." },
+        why: { type: "string", description: "Why: what went wrong or what Jurek said." },
+        project: { type: "string", description: "For kind projekt: the project note name (file name without .md, see brain_search)." },
+        agent: { type: "string", enum: ["houston", "chatgpt"], description: "houston if you are the dot Houston, otherwise chatgpt." },
+      },
+      required: ["kind", "lesson", "why"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 async function describe(env, t) {
@@ -284,6 +239,31 @@ async function describe(env, t) {
 }
 
 const out = (t, isError = false) => ({ content: [{ type: "text", text: t }], ...(isError ? { isError: true } : {}) });
+
+async function liveText(env) {
+  const raw = await env.STATUS.get("s");
+  const st = raw ? await unseal(env, raw) : null;
+  if (!st) return "";
+  const bad = Object.entries(st.checks || {}).filter(([, c]) => c.s !== "ok");
+  const age = Math.round((Date.now() - st.ts) / 60000);
+  return `Odczyt z Maca sprzed ${age} min.\n` + (bad.length ? bad.map(([k, c]) => `- ${k}: ${c.s}, ${c.t}`).join("\n") : "Wszystko działa.");
+}
+
+async function presence(env) {
+  const now = Date.now();
+  const [c, m, h] = await Promise.all(["seen:claude", "seen:mac", "seen:houston"].map((k) => getMeta(env, k)));
+  const claude = now - c < 120000 ? "Claude na Macu jest online" : now - m < 120000 ? "Mac działa, ale Claude Code nie jest zalogowany (prośby dla Claude'a czekają)" : "Mac śpi (prośby dla Claude'a czekają do obudzenia)";
+  const hou = now - h < 4 * 864e5 ? "Houston podłączony" : "Houston jeszcze niepodłączony do Gzowo Bridge";
+  return `${claude}. ${hou}.`;
+}
+
+async function statusText(env) {
+  const live = (await liveText(env)) || "Brak odczytu z kolektora.";
+  const tasks = (await env.DB.prepare("SELECT * FROM tasks ORDER BY updated DESC LIMIT 8").all()).results;
+  await attachEvents(env, tasks);
+  const list = await Promise.all(tasks.map((t) => describe(env, t)));
+  return `${live}\n\n${await presence(env)}\n\nOstatnie prośby agentów:\n\n${list.join("\n\n") || "brak"}`;
+}
 
 async function newTask(env, ctx, { node, agents, src, text: body, ctx: c, action }) {
   const id = rid(8);
@@ -346,12 +326,23 @@ async function callTool(name, a, env, ctx) {
     return out(`iMessage #${id} w kolejce. ${awake ? "Mac jest włączony, pójdzie w kilka sekund." : "Mac teraz śpi, pójdzie po jego obudzeniu."} Potwierdzenie: get_request.`);
   }
   if (name === "brain_status") {
-    const raw = await env.STATUS.get("s");
-    const st = raw ? await unseal(env, raw) : null;
-    if (!st) return out("Brak odczytu z kolektora.", true);
-    const bad = Object.entries(st.checks || {}).filter(([, c]) => c.s !== "ok");
-    const age = Math.round((Date.now() - st.ts) / 60000);
-    return out(`Odczyt sprzed ${age} min.\n` + (bad.length ? bad.map(([k, c]) => `- ${k}: ${c.s}, ${c.t}`).join("\n") : "Wszystko działa."));
+    const t = await liveText(env);
+    return out(t || "Brak odczytu z kolektora.", !t);
+  }
+  if (name === "brain_context") return out(await agentContext(env, String(a.task || "").slice(0, 600)));
+  if (name === "brain_search") {
+    const hits = await search(env, String(a.query || "").slice(0, 300), 12);
+    return out(hits.length ? hits.map((h) => `${h.path} › ${h.head}\n${h.snip}`).join("\n\n") : "Nic nie pasuje. Spróbuj innych słów.");
+  }
+  if (name === "brain_read") {
+    const r = await readFile(env, a.path);
+    if (!r.file) return out(`Nie ma takiego pliku.${r.like.length ? ` Może: ${r.like.join(", ")}` : ""}`, true);
+    return out(`${r.file.path}\n\n${r.file.body.slice(0, 90000)}`);
+  }
+  if (name === "brain_learn") {
+    const r = await addLesson(env, { kind: a.kind, text: a.lesson, why: a.why, project: a.project, src: a.agent === "houston" ? "houston" : "chatgpt" });
+    if (r.error) return out(`Nie zapisane: ${r.error === "kind" ? "zły rodzaj" : r.error === "project" ? "brak nazwy projektu" : "za krótka lekcja"}.`, true);
+    return out(r.duplicate ? "Ta lekcja już jest w brainie albo w kolejce." : `Lekcja #${r.id} przyjęta. Claude na Macu wpisze ją do brainu (gdy Mac śpi, po obudzeniu). Jurek widzi ją w Brain OS, zakładka Lekcje.`);
   }
   throw fail(-32602, `Unknown tool: ${name}`);
 }
@@ -391,7 +382,7 @@ async function subscribe(p, env) {
 function caps() {
   return { tools: { listChanged: false }, events: {}, extensions: { "io.modelcontextprotocol/events": {} } };
 }
-const SERVER = { name: "gzowo-bridge", title: "Gzowo Bridge", version: "1.0.0" };
+const SERVER = { name: "gzowo-bridge", title: "Gzowo Bridge", version: "1.1.0" };
 
 async function handle(method, p, env, ctx) {
   if (method === "initialize") return { protocolVersion: VERSIONS.includes(p.protocolVersion) ? p.protocolVersion : "2025-06-18", capabilities: caps(), serverInfo: SERVER, instructions: INSTRUCTIONS };
@@ -468,7 +459,7 @@ function authForm(q, client, err) {
   const keep = ["client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method", "state", "scope", "resource"].map((k) => (q[k] ? `<input type="hidden" name="${k}" value="${attr(q[k])}">` : "")).join("");
   return page(
     "Gzowo Bridge",
-    `<form method="post" action="/authorize">${keep}<h1>Gzowo Bridge</h1><p>${attr(client.name || "ChatGPT")} chce dostęp do skrzynki Brain OS: prośby, rozmowa z Claude'em, iMessage przez Maca.</p><input type="password" name="password" placeholder="Hasło Brain OS" autocomplete="current-password" autofocus><p class="err">${attr(err || "")}</p><button type="submit">Połącz</button></form>`
+    `<form method="post" action="/authorize">${keep}<h1>Gzowo Bridge</h1><p>${attr(client.name || "ChatGPT")} chce dostęp do brainu Jurka i skrzynki Brain OS: zasady, gust, lekcje, prośby, rozmowa z Claude'em, iMessage przez Maca.</p><input type="password" name="password" placeholder="Hasło Brain OS" autocomplete="current-password" autofocus><p class="err">${attr(err || "")}</p><button type="submit">Połącz</button></form>`
   );
 }
 
@@ -609,6 +600,9 @@ export default {
       return text("method", 405);
     }
     if (url.pathname === "/t" || url.pathname.startsWith("/t/")) return tasksRoute(req, env, ctx, url);
+    if (url.pathname.startsWith("/b/")) return brainRoute(req, env, url);
+    if (url.pathname === "/l" || url.pathname.startsWith("/l/")) return lessonsRoute(req, env, url);
+    if (url.pathname === "/c" || url.pathname.startsWith("/c/")) return chatRoute(req, env, ctx, url, { newTask, presence, status: statusText });
     if (url.pathname === "/mcp") return mcpRoute(req, env, ctx, url);
     const o = await oauthRoute(req, env, url);
     if (o) return o;

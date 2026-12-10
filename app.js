@@ -1,6 +1,6 @@
 // Brain OS: unlocks the encrypted map, lays out the automation spider web, renders the side and detail panels, polls the live status from the Mac collector and runs the request queue shared by Jurek's agents.
 const NS = "http://www.w3.org/2000/svg";
-const API = "https://brain-os.kalakasanyt.workers.dev";
+const API = ["localhost", "127.0.0.1"].includes(location.hostname) ? "http://127.0.0.1:8799" : "https://brain-os.kalakasanyt.workers.dev";
 const STATUS_URL = API + "/s";
 const AG = { claude: "Claude", houston: "Houston", mac: "Mac", jurek: "Ty", system: "Brain OS" };
 const AG_ACC = { claude: "Claude'a", houston: "Houstona", mac: "Maca" };
@@ -39,7 +39,10 @@ const GLYPHS = {
 
 const state = {
   sel: null, dom: null, hov: null, hovDom: null, live: null, theme: "grafit", iconMode: "color", geo: null, pos: new Map(),
-  tasks: new Map(), taskSince: 0, online: {}, askWho: "", askKey: null, drafts: {}, replyDrafts: {}, showOld: {}, syncing: false, syncAgain: false,
+  tasks: new Map(), taskSince: 0, online: {}, askWho: "", askKey: null, drafts: {}, replyDrafts: {}, showOld: {}, syncing: false, syncAgain: false, mode: "map",
+  chat: { conv: localStorage.getItem("brainos.conv"), msgs: [], convs: [], busy: false, loaded: false, loading: false, draft: "" },
+  brain: { files: null, stamp: 0, open: null, doc: null, missing: null, q: "", hits: null, focus: "", find: "", closed: new Set(["log"]), loading: null },
+  lessons: { list: [], byId: new Map(), loaded: false, filter: "all", src: "", kind: "zasada", project: "", draft: "", t: 0 },
 };
 let ENC = null;
 
@@ -121,15 +124,18 @@ function start(instant) {
   layout(true);
   renderPanel(true);
   bind();
+  bindViews();
   clock();
   pollLive();
   syncTasks();
   schedulePackets();
+  setMode(localStorage.getItem("brainos.mode") || (mobile() ? "chat" : "map"));
   let t;
   new ResizeObserver(() => {
     clearTimeout(t);
     t = setTimeout(() => {
       const st = $("#stage");
+      if (state.mode !== "map" || !st.clientWidth) return;
       if (state.geo && st.clientWidth === state.geo.W && st.clientHeight === state.geo.H) return;
       layout(false);
     }, 90);
@@ -246,6 +252,7 @@ function renderSide() {
       ${D.domains.map((d, i) => `<button class="dom-row" data-dom="${d.id}" style="--v:${state.domAvg[i].toFixed(1)};--d:${(0.5 + i * 0.05).toFixed(2)}s"><span>${esc(d.name)}</span><i></i><em>${Math.round(state.domAvg[i])}%</em></button>`).join("")}
     </div>
     <div class="legend">
+      <p><kbd>P</kbd> mapa · <kbd>C</kbd> czat · <kbd>B</kbd> brain · <kbd>L</kbd> lekcje</p>
       <p><kbd>F</kbd> pełny ekran · <kbd>T</kbd> motyw · <kbd>M</kbd> ikony · <kbd>Esc</kbd> przegląd</p>
     </div>`;
   if (!reduced) countUp($("#scoreNum"), Math.round(state.score), 1300, 350);
@@ -903,6 +910,7 @@ function renderTasks() {
     const hint = $("#askHint");
     if (hint) hint.textContent = agentHint(c.agents.filter((a) => AG_NODE[a]));
   }
+  paintChatTasks();
   paintBadges();
 }
 
@@ -987,7 +995,7 @@ async function sendAsk() {
 }
 
 async function sendReply(id) {
-  const inp = $(`#tasks input[data-reply="${id}"]`);
+  const inp = [...document.querySelectorAll(`input[data-reply="${id}"]`)].find((x) => x.value.trim());
   const text = inp?.value.trim();
   const t = state.tasks.get(id);
   if (!text || !t) return;
@@ -1058,12 +1066,12 @@ function clock() {
 function schedulePackets() {
   if (reduced) return;
   const tick = () => {
-    if (!document.hidden) packet();
+    if (!document.hidden && state.mode === "map") packet();
     setTimeout(tick, 1500 + Math.random() * 1700);
   };
   setTimeout(tick, 2800);
   const work = () => {
-    if (!document.hidden) taskPackets();
+    if (!document.hidden && state.mode === "map") taskPackets();
     setTimeout(work, 1100);
   };
   setTimeout(work, 1600);
@@ -1156,6 +1164,7 @@ function bind() {
     } else if (e.key === "Escape" && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) e.target.blur();
   });
   document.addEventListener("click", (e) => {
+    if (viewClick(e)) return;
     const ta = e.target.closest("[data-tact]");
     if (ta) {
       const a = ta.dataset.tact;
@@ -1174,7 +1183,10 @@ function bind() {
       return;
     }
     const go = e.target.closest("[data-go]");
-    if (go) return select(go.dataset.go);
+    if (go) {
+      if (state.mode !== "map") setMode("map");
+      return select(go.dataset.go);
+    }
     const node = e.target.closest(".node");
     if (node) return select(state.sel === node.dataset.id ? null : node.dataset.id);
     const dom = e.target.closest("[data-dom]");
@@ -1213,8 +1225,15 @@ function bind() {
     const k = e.key.toLowerCase();
     if (k === "escape") {
       document.activeElement?.blur();
-      select(null);
-    }
+      if (state.mode === "brain" && state.brain.open) closeDoc();
+      else if (state.mode === "map") select(null);
+    } else if (k === "/" && state.mode === "brain") {
+      e.preventDefault();
+      $("#bq")?.focus();
+    } else if (k === "p") setMode("map");
+    else if (k === "c") setMode("chat");
+    else if (k === "b") setMode("brain");
+    else if (k === "l") setMode("lessons");
     else if (k === "f") toggleFull();
     else if (k === "t") toggleTheme();
     else if (k === "m") toggleIcons();
@@ -1229,7 +1248,844 @@ function bind() {
     if (document.hidden) return;
     liveBadge();
     syncTasks();
+    if (state.mode === "lessons" || state.mode === "chat") loadLessons();
   });
+}
+
+/* Views: chat with the brain, brain files, lessons */
+const MODES = ["map", "chat", "brain", "lessons"];
+const LST = { new: ["Czeka na wpis", "wait"], applied: ["W brainie", "live"], skipped: ["Już było w brainie", "done"], failed: ["Nie wyszło", "err"], undo: ["Cofa się", "wait"], undone: ["Cofnięta", "sleep"], stuck: ["Nie da się cofnąć", "err"] };
+const LSRC = { claude: "od Claude'a", chatgpt: "od ChatGPT", houston: "od Houstona", codex: "od Codexa", czat: "z czatu", zniwa: "z nocnych żniw", jurek: "od Ciebie" };
+const LSRC_NAME = { claude: "Claude", chatgpt: "ChatGPT", houston: "Houston", codex: "Codex", czat: "Czat Brain OS", zniwa: "Nocne żniwa", jurek: "Ty" };
+const LKIND = { zasada: "Zasada", gust: "Gust", lekcja: "Lekcja techniczna", "o-mnie": "O Tobie", projekt: "Projekt" };
+const LFILTER = [["all", "Wszystkie", () => true], ["open", "Czekają", (l) => l.status === "new" || l.status === "undo"], ["applied", "W brainie", (l) => l.status === "applied"], ["skipped", "Już były", (l) => l.status === "skipped"], ["undone", "Cofnięte", (l) => l.status === "undone"], ["failed", "Nie wyszły", (l) => l.status === "failed" || l.status === "stuck"]];
+const SUGGEST = ["Co mam teraz do decyzji?", "Na jakim etapie są moje projekty?", "Jakie mam zasady co do designu?", "Czego ostatnio nauczyły się moje AI?"];
+const GROUPS = [
+  ["core", "Rdzeń", (p) => p === "CLAUDE.md" || p.startsWith("rules/")],
+  ["brain", "Brain", (p) => /^brain\/[^/]+\.md$/.test(p) || p === "brainos/mapa.md"],
+  ["proj", "Projekty", (p) => /^brain\/projekty\/[^/]+\.md$/.test(p)],
+  ["skills", "Skille", (p) => p.startsWith("skills/")],
+  ["log", "Dzienniki projektów", (p) => p.startsWith("brain/projekty/dziennik/")],
+];
+const CARDS = [
+  ["CLAUDE.md", "Rdzeń", "Kim jesteś, jak z Tobą rozmawiać, uprawnienia, deploy"],
+  ["rules/nie-rob.md", "Czego nie znosisz", "Zasady, których pilnuje każde AI"],
+  ["brain/gust.md", "Gust", "Co wygrywa i co odpada w wyglądzie"],
+  ["brain/lekcje.md", "Lekcje techniczne", "Błędy, których już nie powtarzamy"],
+  ["brain/o-mnie.md", "O mnie", "Profil, sposób pracy, konta"],
+  ["brain/infrastruktura.md", "Infrastruktura", "Firebase, Kaggle, sprzęt, usługi"],
+];
+const MARK = '<svg class="c-mark" viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M32 6v52M9.5 19l45 26M9.5 45l45-26"/><path d="M32 18l12.1 7v14L32 46l-12.1-7V25z"/><path d="M32 26l5.2 3v6L32 38l-5.2-3v-6z"/></g></svg>';
+const SEND_SVG = '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+const mobile = () => matchMedia("(max-width: 760px)").matches;
+const plural = (n, a, b, c) => (n === 1 ? a : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? b : c);
+const foldTxt = (s) => String(s || "").toLowerCase().replace(/ł/g, "l").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[*`_]/g, "").replace(/\s+/g, " ").trim();
+const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1).replace(".", ",")} KB`);
+
+function setMode(m) {
+  if (!MODES.includes(m)) m = "map";
+  const prev = state.mode;
+  state.mode = m;
+  localStorage.setItem("brainos.mode", m);
+  document.body.dataset.mode = m;
+  document.body.classList.remove("m-convs");
+  paintSeg();
+  if (m === "map") {
+    document.body.classList.remove("m-nav");
+    requestAnimationFrame(() => {
+      const st = $("#stage");
+      if (st.clientWidth && (!state.geo || st.clientWidth !== state.geo.W || st.clientHeight !== state.geo.H)) layout(false);
+    });
+    return;
+  }
+  if (m === "brain" && !state.brain.files) loadBrainList();
+  if (m === "lessons") {
+    loadLessons();
+    if (!state.brain.files) loadBrainList();
+  }
+  renderNav();
+  renderView(prev !== m);
+  if (m === "chat") {
+    if (!state.chat.loaded) openConv(state.chat.conv);
+    loadConvs();
+  }
+}
+
+function paintSeg() {
+  const seg = $("#seg");
+  let on = null;
+  for (const b of seg.querySelectorAll("button")) {
+    const is = b.dataset.view === state.mode;
+    b.classList.toggle("on", is);
+    if (is) on = b;
+  }
+  if (on) {
+    seg.style.setProperty("--x", on.offsetLeft - 2 + "px");
+    seg.style.setProperty("--w", on.offsetWidth + "px");
+  }
+}
+
+function renderNav() {
+  const el = $("#nav");
+  if (state.mode === "chat") el.innerHTML = chatNav();
+  else if (state.mode === "brain") el.innerHTML = brainNav();
+  else if (state.mode === "lessons") el.innerHTML = lessonsNav();
+}
+
+function renderView(animate) {
+  const el = $("#view");
+  const html = state.mode === "chat" ? chatView() : state.mode === "brain" ? brainView() : lessonsView();
+  el.innerHTML = `<div class="v-in${animate && !reduced ? " p-enter" : ""}">${html}</div>`;
+  if (state.mode === "chat") afterChatRender();
+  if (state.mode === "brain") afterDocRender();
+  if (state.mode === "lessons") restoreLessonDraft();
+  document.body.classList.toggle("m-nav", state.mode === "brain" && !state.brain.open);
+}
+
+/* Markdown for brain files and chat answers */
+function inl(raw) {
+  return esc(raw)
+    .split(/(`[^`]+`)/)
+    .map((part, i) => {
+      if (i % 2) return `<code>${part.slice(1, -1)}</code>`;
+      return part
+        .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+        .replace(/(^|[\s(„])\*([^*\s][^*]*?)\*(?=[\s).,:;!?”]|$)/g, "$1<i>$2</i>")
+        .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, l) => `<button class="wl" data-open="${t.trim()}">${l || t}</button>`)
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+        .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, "$1")
+        .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+    })
+    .join("");
+}
+
+function mdDoc(src, title) {
+  const lines = String(src || "").replace(/^---\n[\s\S]*?\n---\n?/, "").split("\n");
+  let html = "";
+  let para = [];
+  let list = null;
+  let i = 0;
+  let skipTitle = !!title;
+  const flushP = () => {
+    if (para.length) html += `<p>${inl(para.join(" "))}</p>`;
+    para = [];
+  };
+  const closeL = () => {
+    if (list) html += `</${list}>`;
+    list = null;
+  };
+  const cells = (r) => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^\s*```/.test(l)) {
+      flushP();
+      closeL();
+      const buf = [];
+      i++;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
+      i++;
+      html += `<pre><code>${esc(buf.join("\n"))}</code></pre>`;
+      continue;
+    }
+    const h = l.match(/^(#{1,6})\s+(.*)$/);
+    if (h) {
+      flushP();
+      closeL();
+      i++;
+      if (skipTitle && h[1].length === 1 && foldTxt(h[2]) === foldTxt(title)) {
+        skipTitle = false;
+        continue;
+      }
+      skipTitle = false;
+      const lv = Math.min(h[1].length + 1, 5);
+      html += `<h${lv} data-h="${esc(foldTxt(h[2]))}">${inl(h[2])}</h${lv}>`;
+      continue;
+    }
+    if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      flushP();
+      closeL();
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+      html += `<div class="tbl"><table><thead><tr>${cells(rows[0]).map((c) => `<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${rows
+        .slice(2)
+        .map((r) => `<tr>${cells(r).map((c) => `<td>${inl(c)}</td>`).join("")}</tr>`)
+        .join("")}</tbody></table></div>`;
+      continue;
+    }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(l)) {
+      flushP();
+      closeL();
+      html += "<hr>";
+      i++;
+      continue;
+    }
+    if (/^>\s?/.test(l)) {
+      flushP();
+      closeL();
+      const buf = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ""));
+      html += `<blockquote>${inl(buf.join(" "))}</blockquote>`;
+      continue;
+    }
+    const li = l.match(/^(\s*)(?:[-*•+]|(\d+)[.)])\s+(.*)$/);
+    if (li) {
+      flushP();
+      const kind = li[2] ? "ol" : "ul";
+      if (list !== kind) {
+        closeL();
+        html += `<${kind}>`;
+        list = kind;
+      }
+      const depth = Math.min(3, Math.floor(li[1].replace(/\t/g, "  ").length / 2));
+      html += `<li${depth ? ` class="d${depth}"` : ""}>${inl(li[3])}</li>`;
+      i++;
+      continue;
+    }
+    if (!l.trim()) {
+      flushP();
+      closeL();
+      i++;
+      continue;
+    }
+    if (list && /^\s{2,}\S/.test(l)) {
+      html = html.replace(/<\/li>$/, ` ${inl(l.trim())}</li>`);
+      i++;
+      continue;
+    }
+    closeL();
+    para.push(l.trim());
+    i++;
+  }
+  flushP();
+  closeL();
+  return html;
+}
+
+/* Chat */
+function chatNav() {
+  const c = state.chat;
+  const list = c.convs.map((v) => `<button class="conv${v.conv === c.conv ? " on" : ""}" data-conv="${v.conv}"><b>${esc(v.title || "Rozmowa")}</b><span>${ago(v.ts)}</span></button>`).join("");
+  const n = state.brain.files ? state.brain.files.filter((f) => GROUPS[2][2](f.path)).length : 0;
+  return `<button class="nav-new" data-cact="new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Nowa rozmowa</button>
+    ${list ? `<h3 class="nav-h">Ostatnie rozmowy</h3><div class="convs">${list}</div>` : ""}
+    <div class="nav-note"><p>Czat zna cały Twój brain: zasady, gust, lekcje${n ? ` i ${n} notatek projektów` : " i notatki projektów"}. Gdy trzeba coś zrobić na Macu, w poczcie albo na WhatsAppie, przekazuje to Claude'owi albo Houstonowi.</p><p>Poprawisz go, a sam zapisze lekcję dla wszystkich Twoich AI.</p></div>`;
+}
+
+function chatView() {
+  return `<div class="chat">
+    <div class="chat-top m-only"><button data-cact="convs">Rozmowy</button><button data-cact="new">Nowa rozmowa</button></div>
+    <div class="chat-log" id="chatLog"><div class="chat-col" id="chatCol">${chatLogHTML()}</div></div>
+    <div class="chat-foot"><div class="chat-col"><div class="ask-box chat-box"><textarea id="chatIn" rows="1" maxlength="12000" placeholder="Zapytaj o cokolwiek albo poproś o coś" aria-label="Wiadomość"></textarea><button class="ask-send" data-cact="send" aria-label="Wyślij">${SEND_SVG}</button></div><p class="chat-note">Claude Opus 5.5 z Twoim brainem · akcje robią agenci</p></div></div>
+  </div>`;
+}
+
+function chatLogHTML() {
+  const c = state.chat;
+  if (!c.msgs.length) {
+    if (c.loading) return `<p class="chat-load">Wczytuję rozmowę</p>`;
+    return `<div class="chat-empty">${MARK}<h2>Zapytaj swój brain</h2><p>Claude zna Twoje zasady, gust, lekcje i projekty. Pytaj o cokolwiek, a gdy trzeba coś zrobić, przekaże to agentom.</p><div class="sugg">${SUGGEST.map((s) => `<button data-sugg="${esc(s)}">${esc(s)}</button>`).join("")}</div></div>`;
+  }
+  return c.msgs.map((m, i) => msgHTML(m, i === c.msgs.length - 1)).join("");
+}
+
+function toolsHTML(m) {
+  if (!m.tools?.length || (m.live && !m.text)) return "";
+  const n = m.tools.length;
+  return `<details class="c-tools"><summary>${n === 1 ? esc(m.tools[0]) : `${n} ${plural(n, "krok", "kroki", "kroków")} · ${esc(m.tools[n - 1])}`}</summary><ul>${m.tools.map((t) => `<li>${esc(t)}</li>`).join("")}</ul></details>`;
+}
+
+function postHTML(m) {
+  const step = m.live && (m.step || !m.text) ? `<p class="c-step"><i></i>${esc(m.step || "Myśli")}</p>` : "";
+  return step + (m.err ? `<p class="c-err">Nie wyszło: ${esc(m.err)}</p>` : "");
+}
+
+function msgHTML(m, last) {
+  if (m.who === "jurek") return `<div class="msg me"><div class="bubble">${esc(m.text)}</div></div>`;
+  return `<div class="msg ai"${last ? ' id="lastMsg"' : ""}><div class="c-pre">${toolsHTML(m)}</div><div class="c-text doc-md">${mdDoc(m.text)}</div><div class="c-post">${postHTML(m)}</div><div class="tasks c-tasks" data-ctasks="${(m.tasks || []).join(",")}">${chatTasksHTML(m.tasks || [])}</div><div class="c-lessons" data-clessons="${(m.lessons || []).join(",")}">${(m.lessons || []).map(lessonMini).join("")}</div></div>`;
+}
+
+function chatTasksHTML(ids) {
+  return ids.map((id) => (state.tasks.has(id) ? taskCard(state.tasks.get(id), true) : `<div class="task st-new"><div class="task-top"><i class="sd wait"></i><b>Przekazane agentom</b></div></div>`)).join("");
+}
+
+function lessonMini(id) {
+  const l = state.lessons.byId.get(id);
+  if (!l) return `<div class="c-lesson"><i class="sd wait"></i><span><b>Lekcja zapisana</b> wpisuje się do brainu</span></div>`;
+  const [label, dot] = LST[l.status] || [l.status, "wait"];
+  return `<div class="c-lesson"><i class="sd ${dot}"></i><span><b>${label}</b> ${esc(l.text)}</span>${l.status === "applied" ? `<button data-lact="undo" data-id="${l.id}">Cofnij</button>` : ""}</div>`;
+}
+
+function afterChatRender() {
+  const ta = $("#chatIn");
+  if (ta) {
+    ta.value = state.chat.draft || "";
+    grow(ta);
+    if (!mobile()) ta.focus();
+  }
+  paintSend();
+  scrollChat(true);
+}
+
+function paintSend() {
+  $(".chat-box")?.classList.toggle("busy", state.chat.busy);
+}
+
+function scrollChat(force) {
+  const log = $("#chatLog");
+  if (log && (force || log.scrollHeight - log.scrollTop - log.clientHeight < 140)) log.scrollTop = log.scrollHeight;
+}
+
+function paintChat(bottom) {
+  const col = $("#chatCol");
+  if (!col) return;
+  col.innerHTML = chatLogHTML();
+  scrollChat(bottom);
+}
+
+let chatRaf = 0;
+function paintLast() {
+  if (chatRaf) return;
+  chatRaf = requestAnimationFrame(() => {
+    chatRaf = 0;
+    const el = $("#lastMsg");
+    const m = state.chat.msgs[state.chat.msgs.length - 1];
+    if (!el || !m) return paintChat(true);
+    const log = $("#chatLog");
+    const near = log.scrollHeight - log.scrollTop - log.clientHeight < 140;
+    el.querySelector(".c-pre").innerHTML = toolsHTML(m);
+    el.querySelector(".c-text").innerHTML = mdDoc(m.text);
+    el.querySelector(".c-post").innerHTML = postHTML(m);
+    if (near) log.scrollTop = log.scrollHeight;
+  });
+}
+
+function paintMsgBoxes() {
+  const el = $("#lastMsg");
+  const m = state.chat.msgs[state.chat.msgs.length - 1];
+  if (!el || !m) return;
+  const t = el.querySelector(".c-tasks");
+  t.dataset.ctasks = m.tasks.join(",");
+  t.innerHTML = chatTasksHTML(m.tasks);
+  const l = el.querySelector(".c-lessons");
+  l.dataset.clessons = m.lessons.join(",");
+  l.innerHTML = m.lessons.map(lessonMini).join("");
+  scrollChat();
+}
+
+function paintChatTasks() {
+  if (state.mode !== "chat") return;
+  const focus = document.activeElement?.dataset?.reply;
+  for (const box of document.querySelectorAll("#chatCol [data-ctasks]")) if (box.dataset.ctasks) box.innerHTML = chatTasksHTML(box.dataset.ctasks.split(","));
+  for (const inp of document.querySelectorAll("#chatCol input[data-reply]")) if (state.replyDrafts[inp.dataset.reply]) inp.value = state.replyDrafts[inp.dataset.reply];
+  if (focus) $(`#chatCol input[data-reply="${focus}"]`)?.focus();
+}
+
+function paintChatLessons() {
+  for (const box of document.querySelectorAll("#chatCol [data-clessons]")) if (box.dataset.clessons) box.innerHTML = box.dataset.clessons.split(",").map(lessonMini).join("");
+}
+
+function newConv() {
+  if (state.chat.busy) return;
+  Object.assign(state.chat, { conv: null, msgs: [], loading: false, loaded: true });
+  localStorage.removeItem("brainos.conv");
+  document.body.classList.remove("m-convs");
+  if (state.mode !== "chat") return;
+  renderNav();
+  paintChat();
+  $("#chatIn")?.focus();
+}
+
+async function loadConvs() {
+  try {
+    state.chat.convs = (await tapi("/c/list")).convs;
+  } catch {}
+  if (state.mode === "chat") renderNav();
+}
+
+async function openConv(conv) {
+  const c = state.chat;
+  if (c.busy) return;
+  Object.assign(c, { conv, msgs: [], loading: !!conv, loaded: true });
+  if (conv) localStorage.setItem("brainos.conv", conv);
+  document.body.classList.remove("m-convs");
+  if (state.mode === "chat") {
+    renderNav();
+    paintChat();
+  }
+  if (!conv) return;
+  try {
+    c.msgs = (await tapi(`/c?conv=${conv}`)).msgs;
+  } catch {
+    c.msgs = [];
+  }
+  if (c.conv !== conv) return;
+  c.loading = false;
+  if (c.msgs.some((m) => m.lessons?.length)) loadLessons();
+  if (state.mode === "chat") paintChat(true);
+}
+
+async function chatSend(preset) {
+  const c = state.chat;
+  const ta = $("#chatIn");
+  const text = String(preset ?? ta?.value ?? "").trim();
+  if (!text || c.busy) return;
+  if (!c.conv) {
+    c.conv = hexOf(crypto.getRandomValues(new Uint8Array(8)));
+    localStorage.setItem("brainos.conv", c.conv);
+  }
+  c.draft = "";
+  if (ta) {
+    ta.value = "";
+    grow(ta);
+  }
+  const m = { who: "claude", text: "", tools: [], tasks: [], lessons: [], live: true, step: "" };
+  c.msgs.push({ who: "jurek", text }, m);
+  c.busy = true;
+  paintChat(true);
+  paintSend();
+  try {
+    const r = await fetch(API + "/c", { method: "POST", headers: { Authorization: `Bearer ${state.token}`, "Content-Type": "application/json" }, body: JSON.stringify({ conv: c.conv, text }) });
+    if (!r.ok || !r.body) throw new Error(r.status === 401 ? "brak dostępu" : `serwer odpowiedział ${r.status}`);
+    const rd = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k;
+      while ((k = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, k);
+        buf = buf.slice(k + 2);
+        if (!line.startsWith("data: ")) continue;
+        try {
+          chatEvent(m, JSON.parse(line.slice(6)));
+        } catch {}
+      }
+    }
+  } catch (e) {
+    m.err = e.message || "brak połączenia";
+  }
+  m.live = false;
+  m.step = "";
+  c.busy = false;
+  if (!m.text && !m.err && !m.tasks.length && !m.lessons.length) m.err = "pusta odpowiedź";
+  paintLast();
+  paintSend();
+  loadConvs();
+}
+
+function chatEvent(m, ev) {
+  if (ev.t === "d") {
+    m.text += ev.x;
+    m.step = "";
+    paintLast();
+  } else if (ev.t === "tool") {
+    if (m.text && !m.text.endsWith("\n\n")) m.text += "\n\n";
+    m.tools.push(ev.l);
+    m.step = ev.l;
+    paintLast();
+  } else if (ev.t === "task") {
+    m.tasks.push(ev.id);
+    paintMsgBoxes();
+    syncTasks();
+  } else if (ev.t === "lesson") {
+    m.lessons.push(ev.id);
+    paintMsgBoxes();
+    setTimeout(loadLessons, 1200);
+  } else if (ev.t === "err") {
+    m.err = ev.x;
+    paintLast();
+  }
+}
+
+/* Brain files */
+async function loadBrainList() {
+  if (state.brain.loading) return state.brain.loading;
+  state.brain.loading = (async () => {
+    try {
+      const j = await tapi("/b/list");
+      state.brain.files = j.files;
+      state.brain.stamp = j.ts;
+    } catch {
+      state.brain.files = null;
+    }
+    state.brain.loading = null;
+    if (state.mode === "brain") {
+      paintFileList();
+      if (!state.brain.open) renderView(false);
+    }
+    if (state.mode === "chat") renderNav();
+  })();
+  return state.brain.loading;
+}
+
+function fileLabel(f) {
+  if (f.path === "CLAUDE.md") return "Rdzeń";
+  if (f.path === "brainos/mapa.md") return "Mapa Brain OS";
+  if (f.path.startsWith("skills/")) return f.path.split("/")[1];
+  return f.title || f.path.split("/").pop().replace(/\.md$/, "");
+}
+
+function brainNav() {
+  return `<div class="b-search"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg><input id="bq" type="search" placeholder="Szukaj w brainie" value="${esc(state.brain.q)}" autocomplete="off" spellcheck="false" aria-label="Szukaj w brainie"><kbd>/</kbd></div><div id="fileList" class="f-list">${fileListHTML()}</div>`;
+}
+
+function fileListHTML() {
+  const b = state.brain;
+  if (b.q.trim()) {
+    if (!b.hits) return `<p class="f-empty">Szukam</p>`;
+    if (!b.hits.length) return `<p class="f-empty">Nic nie pasuje. Spróbuj innych słów.</p>`;
+    return b.hits
+      .map((h) => {
+        const parts = h.head.split(" › ");
+        return `<button class="hit" data-open="${esc(h.path)}" data-focus="${esc(parts.length > 1 ? parts[parts.length - 1] : "")}"><b>${esc(h.head)}</b><span>${esc(h.snip).replace(/«/g, "<mark>").replace(/»/g, "</mark>")}</span><em>${esc(h.path)}</em></button>`;
+      })
+      .join("");
+  }
+  if (!b.files) return `<p class="f-empty">Wczytuję brain</p>`;
+  return GROUPS.map(([key, name, test]) => {
+    const files = b.files.filter((f) => test(f.path)).sort((x, y) => fileLabel(x).localeCompare(fileLabel(y), "pl"));
+    if (!files.length) return "";
+    const items = files.map((f) => `<button class="f-item${f.path === b.open ? " on" : ""}" data-open="${esc(f.path)}" title="${esc(f.summary || f.path)}">${esc(fileLabel(f))}</button>`).join("");
+    return `<details class="f-group"${b.closed.has(key) ? "" : " open"}><summary data-grp="${key}">${name}<em>${files.length}</em></summary><div class="f-items">${items}</div></details>`;
+  }).join("");
+}
+
+function paintFileList() {
+  const el = $("#fileList");
+  if (el) el.innerHTML = fileListHTML();
+}
+
+let searchT = 0;
+function brainSearchInput(q) {
+  state.brain.q = q;
+  state.brain.hits = null;
+  clearTimeout(searchT);
+  paintFileList();
+  if (!q.trim()) return;
+  searchT = setTimeout(async () => {
+    try {
+      const j = await tapi(`/b/search?q=${encodeURIComponent(q)}&n=20`);
+      if (state.brain.q !== q) return;
+      state.brain.hits = j.hits;
+    } catch {
+      state.brain.hits = [];
+    }
+    paintFileList();
+  }, 220);
+}
+
+function resolvePath(raw) {
+  const p = String(raw || "").trim();
+  if (p.includes("/") || p === "CLAUDE.md") return p;
+  const name = p.replace(/\.md$/, "").toLowerCase();
+  const files = state.brain.files || [];
+  const hit = files.find((f) => f.path === `brain/projekty/${name}.md`) || files.find((f) => f.path === `brain/${name}.md`) || files.find((f) => f.path.endsWith(`/${name}.md`));
+  return hit ? hit.path : `brain/projekty/${name}.md`;
+}
+
+async function openDoc(raw, focus, find) {
+  if (!state.brain.files) await loadBrainList();
+  const path = resolvePath(raw);
+  const b = state.brain;
+  Object.assign(b, { open: path, doc: null, missing: null, focus: focus || "", find: find || "" });
+  if (state.mode !== "brain") setMode("brain");
+  else {
+    paintFileList();
+    renderView(false);
+  }
+  try {
+    const r = await fetch(`${API}/b/file?path=${encodeURIComponent(path)}`, { headers: { Authorization: `Bearer ${state.token}` }, cache: "no-store" });
+    const j = await r.json();
+    if (b.open !== path) return;
+    if (r.ok) b.doc = j;
+    else b.missing = j.like || [];
+  } catch {
+    if (b.open === path) b.missing = [];
+  }
+  if (state.mode === "brain" && b.open === path) renderView(false);
+}
+
+function closeDoc() {
+  Object.assign(state.brain, { open: null, doc: null, missing: null });
+  paintFileList();
+  renderView(false);
+}
+
+function brainHome() {
+  const files = state.brain.files || [];
+  const by = new Map(files.map((f) => [f.path, f]));
+  const recent = [...files].sort((a, b) => b.ts - a.ts).slice(0, 8);
+  return `<div class="docv"><div class="doc-col">
+    <p class="p-kicker">Brain</p><h1 class="doc-title">Wspólny brain Twoich AI</h1>
+    <p class="doc-sub">${files.length ? `${files.length} ${plural(files.length, "plik", "pliki", "plików")}${state.brain.stamp ? `, ostatnia zmiana ${ago(state.brain.stamp)}` : ""}. ` : ""}Ten sam brain czytają Claude na Macu, ChatGPT i Houston, a lekcja zapisana przez jednego trafia do wszystkich.</p>
+    <div class="b-cards">${CARDS.map(([p, t, s]) => `<button class="b-card" data-open="${p}"><b>${t}</b><span>${s}</span>${by.get(p) ? `<em>${ago(by.get(p).ts)}</em>` : ""}</button>`).join("")}</div>
+    ${recent.length ? `<div class="sec"><h4>Ostatnio zmienione</h4><div class="rows">${recent.map((f) => `<button class="row b-row" data-open="${esc(f.path)}"><span class="rt"><b>${esc(fileLabel(f))}</b><span>${esc(f.summary || f.path)}</span></span><span class="rv">${ago(f.ts)}</span></button>`).join("")}</div></div>` : ""}
+  </div></div>`;
+}
+
+function brainView() {
+  const b = state.brain;
+  if (!b.open) return brainHome();
+  const top = `<div class="doc-top"><button class="m-only back" data-bact="back">Pliki</button><span class="doc-path">${esc(b.open)}</span>${b.doc ? `<button class="doc-ask" data-bact="ask">Zapytaj w czacie</button>` : ""}</div>`;
+  if (b.missing) return `<div class="docv"><div class="doc-col">${top}<h1 class="doc-title">Nie ma takiego pliku</h1>${b.missing.length ? `<p class="doc-sub">Może chodzi o:</p><div class="chips">${b.missing.map((p) => `<button class="chip plain" data-open="${esc(p)}">${esc(p)}</button>`).join("")}</div>` : ""}</div></div>`;
+  if (!b.doc) return `<div class="docv"><div class="doc-col">${top}<p class="chat-load">Wczytuję</p></div></div>`;
+  const f = b.doc;
+  return `<div class="docv" id="docv"><div class="doc-col">${top}<h1 class="doc-title">${esc(f.title || fileLabel(f))}</h1>${f.summary ? `<p class="doc-sub">${inl(f.summary)}</p>` : ""}<p class="doc-meta">zmienione ${ago(f.ts)} · ${kb(f.size)}</p><div class="doc-md">${mdDoc(f.body, f.title)}</div></div></div>`;
+}
+
+function afterDocRender() {
+  const b = state.brain;
+  const box = $("#docv");
+  if (!box || !b.doc) return;
+  let el = null;
+  if (b.find) {
+    const key = foldTxt(b.find.replace(/^\s*[-*]\s+/, "")).slice(0, 48);
+    el = [...box.querySelectorAll(".doc-md li, .doc-md p, .doc-md td")].find((x) => foldTxt(x.textContent).includes(key)) || null;
+  }
+  if (!el && b.focus) {
+    const key = foldTxt(b.focus);
+    el = [...box.querySelectorAll(".doc-md [data-h]")].find((x) => x.dataset.h === key) || null;
+  }
+  b.focus = b.find = "";
+  if (!el) return;
+  el.classList.add("flash");
+  requestAnimationFrame(() => el.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" }));
+}
+
+function askAboutDoc() {
+  const f = state.brain.doc;
+  if (!f) return;
+  state.chat.draft = `${f.title || fileLabel(f)} (${f.path}): `;
+  setMode("chat");
+  const ta = $("#chatIn");
+  if (ta) {
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+}
+
+/* Lessons */
+async function loadLessons() {
+  const L = state.lessons;
+  try {
+    const j = await tapi("/l");
+    L.list = j.lessons;
+    L.byId = new Map(j.lessons.map((l) => [l.id, l]));
+    L.loaded = true;
+  } catch {}
+  paintLessons();
+  clearTimeout(L.t);
+  const pending = L.list.some((l) => l.status === "new" || l.status === "undo");
+  if (!document.hidden && (state.mode === "lessons" || (state.mode === "chat" && pending))) L.t = setTimeout(loadLessons, pending ? 5000 : 30000);
+}
+
+function paintLessons() {
+  if (state.mode === "lessons") {
+    const el = $("#lessonList");
+    if (el) el.innerHTML = lessonListHTML();
+    const f = $("#lFilters");
+    if (f) f.innerHTML = filtersHTML();
+    renderNav();
+  }
+  if (state.mode === "chat") paintChatLessons();
+}
+
+function lessonsNav() {
+  const L = state.lessons.list;
+  const cnt = (f) => L.filter(f).length;
+  const by = {};
+  for (const l of L) by[l.src] = (by[l.src] || 0) + 1;
+  const rows = Object.keys(LSRC_NAME)
+    .map((k) => `<button class="conv src${state.lessons.src === k ? " on" : ""}" data-lsrc="${k}"><b>${LSRC_NAME[k]}</b><span>${by[k] || 0}</span></button>`)
+    .join("");
+  return `<div class="l-big"><div><b>${cnt((l) => l.status === "applied")}</b><span>w brainie</span></div><div><b>${cnt((l) => l.status === "new" || l.status === "undo")}</b><span>czeka</span></div><div><b>${cnt((l) => l.status === "skipped")}</b><span>już było</span></div></div>
+    <h3 class="nav-h">Skąd</h3><div class="convs">${rows}</div>
+    <div class="nav-note"><p>Claude zapisuje lekcje komendą brainos lekcja, ChatGPT i Houston narzędziem brain_learn w Gzowo Bridge, a czat sam, gdy go poprawisz.</p><p>Co noc o 4:20 żniwa czytają rozmowy z Claude'em i wyłapują, co poszło nie tak.</p><p>Każda lekcja to osobny commit w brainie, Cofnij usuwa wpis.</p></div>`;
+}
+
+function filtersHTML() {
+  const L = state.lessons;
+  return LFILTER.map(([k, name, f]) => `<button class="who${L.filter === k ? " on" : ""}" data-lfilter="${k}">${name} <em>${L.list.filter(f).length}</em></button>`).join("");
+}
+
+function lessonsView() {
+  const L = state.lessons;
+  const projects = (state.brain.files || []).filter((f) => GROUPS[2][2](f.path)).map((f) => f.path.split("/").pop().replace(/\.md$/, ""));
+  const kinds = Object.entries(LKIND)
+    .map(([k, n]) => `<button class="who${L.kind === k ? " on" : ""}" data-lkind="${k}">${k === "o-mnie" ? "O mnie" : n}</button>`)
+    .join("");
+  return `<div class="docv"><div class="doc-col">
+    <p class="p-kicker">Lekcje</p><h1 class="doc-title">Czego uczą się Twoje AI</h1>
+    <p class="doc-sub">Gdy Claude, ChatGPT albo Houston coś pomylą albo ich poprawisz, zapisują lekcję. Agent na Macu wpisuje ją do brainu w kilkanaście sekund, osobnym commitem, i od tej chwili pilnują jej wszystkie.</p>
+    <div class="l-add"><div class="ask-box lesson-box"><textarea id="lIn" rows="1" maxlength="700" placeholder="Czego mają się nauczyć? Np. przy UI ciemny Apple, nigdy pomarańczowy" aria-label="Nowa lekcja"></textarea><button class="ask-send" data-lact="add" aria-label="Zapisz lekcję">${SEND_SVG}</button></div>
+      <div class="ask-who"><span class="ask-l">Rodzaj</span>${kinds}${L.kind === "projekt" ? `<input id="lProj" class="l-proj" list="projList" placeholder="nazwa projektu" value="${esc(L.project)}" autocomplete="off"><datalist id="projList">${projects.map((p) => `<option value="${esc(p)}">`).join("")}</datalist>` : ""}</div></div>
+    <div class="l-filters" id="lFilters">${filtersHTML()}</div>
+    <div class="lessons" id="lessonList">${lessonListHTML()}</div>
+  </div></div>`;
+}
+
+function lessonListHTML() {
+  const L = state.lessons;
+  if (!L.loaded) return `<p class="chat-load">Wczytuję lekcje</p>`;
+  const f = (LFILTER.find((x) => x[0] === L.filter) || LFILTER[0])[2];
+  const list = L.list.filter((l) => f(l) && (!L.src || l.src === L.src));
+  if (!list.length) return `<p class="l-empty">${L.list.length ? "Nic w tym filtrze." : "Jeszcze nic. Lekcje pojawią się, gdy któreś AI coś pomyli albo je poprawisz, a co noc o 4:20 żniwa przejrzą rozmowy z Claude'em."}</p>`;
+  return list.map(lessonCard).join("");
+}
+
+function lessonCard(l) {
+  const [label, dot] = LST[l.status] || [l.status, "wait"];
+  const diff = l.status === "applied" && l.new ? `<div class="l-diff">${l.old ? `<del>${esc(l.old)}</del>` : ""}<ins>${esc(l.new)}</ins></div>` : "";
+  const acts = [l.file ? `<button class="l-file" data-open="${esc(l.file)}" data-find="${esc(l.status === "applied" ? l.new || "" : "")}">${esc(l.file)}</button>` : "", l.status === "applied" ? `<button class="l-undo" data-lact="undo" data-id="${l.id}">Cofnij</button>` : ""].join("");
+  return `<div class="lesson st-${l.status}"><div class="task-top"><i class="sd ${dot}"></i><b>${label}</b><span class="task-src">${LKIND[l.kind] || l.kind}${l.project ? ` · ${esc(l.project)}` : ""} · ${LSRC[l.src] || l.src}</span><span class="tt">${ago(l.ts)}</span></div><p class="l-text">${esc(l.text)}</p>${l.why ? `<p class="l-why">${esc(l.why)}</p>` : ""}${diff}${l.note ? `<p class="l-note">${esc(l.note)}</p>` : ""}${acts ? `<div class="l-act">${acts}</div>` : ""}</div>`;
+}
+
+function restoreLessonDraft() {
+  const ta = $("#lIn");
+  if (!ta) return;
+  ta.value = state.lessons.draft || "";
+  grow(ta);
+}
+
+async function addLessonUI() {
+  const L = state.lessons;
+  const ta = $("#lIn");
+  const text = ta?.value.trim();
+  if (!text) return;
+  const project = L.kind === "projekt" ? ($("#lProj")?.value || "").trim() : "";
+  if (L.kind === "projekt" && !project) return $("#lProj")?.focus();
+  ta.value = "";
+  L.draft = "";
+  grow(ta);
+  try {
+    await tapi("/l", { kind: L.kind, text, project, src: "jurek" });
+  } catch {}
+  loadLessons();
+}
+
+async function undoLesson(id) {
+  const l = state.lessons.byId.get(id);
+  if (l) l.status = "undo";
+  paintLessons();
+  try {
+    await tapi(`/l/${id}`, { status: "undo" });
+  } catch {}
+  loadLessons();
+}
+
+function viewClick(e) {
+  const v = e.target.closest("[data-view]");
+  if (v) {
+    if (v.dataset.view === "map" && state.mode === "map") select(null);
+    setMode(v.dataset.view);
+    return true;
+  }
+  const ca = e.target.closest("[data-cact]");
+  if (ca) {
+    const a = ca.dataset.cact;
+    if (a === "send") chatSend();
+    if (a === "new") newConv();
+    if (a === "convs") document.body.classList.toggle("m-convs");
+    return true;
+  }
+  const cv = e.target.closest("[data-conv]");
+  if (cv) return openConv(cv.dataset.conv), true;
+  const sg = e.target.closest("[data-sugg]");
+  if (sg) return chatSend(sg.dataset.sugg), true;
+  const op = e.target.closest("[data-open]");
+  if (op) return openDoc(op.dataset.open, op.dataset.focus, op.dataset.find), true;
+  const ba = e.target.closest("[data-bact]");
+  if (ba) {
+    if (ba.dataset.bact === "back") closeDoc();
+    if (ba.dataset.bact === "ask") askAboutDoc();
+    return true;
+  }
+  const gr = e.target.closest("summary[data-grp]");
+  if (gr) {
+    const k = gr.dataset.grp;
+    if (gr.parentElement.open) state.brain.closed.add(k);
+    else state.brain.closed.delete(k);
+    return true;
+  }
+  const la = e.target.closest("[data-lact]");
+  if (la) {
+    if (la.dataset.lact === "add") addLessonUI();
+    if (la.dataset.lact === "undo") undoLesson(la.dataset.id);
+    return true;
+  }
+  const lk = e.target.closest("[data-lkind]");
+  if (lk) {
+    state.lessons.project = $("#lProj")?.value || state.lessons.project;
+    state.lessons.kind = lk.dataset.lkind;
+    renderView(false);
+    $("#lIn")?.focus();
+    return true;
+  }
+  const lf = e.target.closest("[data-lfilter]");
+  if (lf) {
+    state.lessons.filter = lf.dataset.lfilter;
+    paintLessons();
+    return true;
+  }
+  const ls = e.target.closest("[data-lsrc]");
+  if (ls) {
+    state.lessons.src = state.lessons.src === ls.dataset.lsrc ? "" : ls.dataset.lsrc;
+    paintLessons();
+    return true;
+  }
+  return false;
+}
+
+function bindViews() {
+  const view = $("#view");
+  const nav = $("#nav");
+  view.addEventListener("input", (e) => {
+    if (e.target.id === "chatIn") {
+      state.chat.draft = e.target.value;
+      grow(e.target);
+    } else if (e.target.id === "lIn") {
+      state.lessons.draft = e.target.value;
+      grow(e.target);
+    } else if (e.target.id === "lProj") state.lessons.project = e.target.value;
+    else if (e.target.dataset.reply) state.replyDrafts[e.target.dataset.reply] = e.target.value;
+  });
+  view.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Enter" && !e.shiftKey && e.target.id === "chatIn") {
+      e.preventDefault();
+      chatSend();
+    } else if (e.key === "Enter" && !e.shiftKey && (e.target.id === "lIn" || e.target.id === "lProj")) {
+      e.preventDefault();
+      addLessonUI();
+    } else if (e.key === "Enter" && e.target.dataset.reply) {
+      e.preventDefault();
+      sendReply(e.target.dataset.reply);
+    } else if (e.key === "Escape" && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) e.target.blur();
+  });
+  nav.addEventListener("input", (e) => {
+    if (e.target.id === "bq") brainSearchInput(e.target.value);
+  });
+  nav.addEventListener("keydown", (e) => {
+    if (e.target.id !== "bq") return;
+    if (e.key === "Escape") {
+      e.target.value = "";
+      brainSearchInput("");
+      e.target.blur();
+    } else if (e.key === "Enter") $("#fileList .hit")?.click();
+  });
+  if (window.visualViewport) {
+    const vv = window.visualViewport;
+    const fit = () => {
+      document.documentElement.style.setProperty("--vh", vv.height + "px");
+      document.documentElement.style.setProperty("--vt", vv.offsetTop + "px");
+    };
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    fit();
+  }
+  addEventListener("resize", paintSeg);
 }
 
 boot();
