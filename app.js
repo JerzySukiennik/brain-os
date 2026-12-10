@@ -1,6 +1,13 @@
-// Brain OS: unlocks the encrypted map, lays out the automation spider web, renders the side and detail panels and polls the live status from the Mac collector.
+// Brain OS: unlocks the encrypted map, lays out the automation spider web, renders the side and detail panels, polls the live status from the Mac collector and runs the request queue shared by Jurek's agents.
 const NS = "http://www.w3.org/2000/svg";
-const STATUS_URL = "https://brain-os.kalakasanyt.workers.dev/s";
+const API = "https://brain-os.kalakasanyt.workers.dev";
+const STATUS_URL = API + "/s";
+const AG = { claude: "Claude", houston: "Houston", mac: "Mac", jurek: "Ty", system: "Brain OS" };
+const AG_ACC = { claude: "Claude'a", houston: "Houstona", mac: "Maca" };
+const AG_NODE = { claude: "claudecode", houston: "houston" };
+const OPEN_ST = ["new", "taken", "followup", "needs"];
+const te = new TextEncoder();
+const hexOf = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -30,7 +37,10 @@ const GLYPHS = {
   key: '<circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2.2"/>',
 };
 
-const state = { sel: null, dom: null, hov: null, hovDom: null, live: null, theme: "grafit", iconMode: "color", geo: null, pos: new Map() };
+const state = {
+  sel: null, dom: null, hov: null, hovDom: null, live: null, theme: "grafit", iconMode: "color", geo: null, pos: new Map(),
+  tasks: new Map(), taskSince: 0, online: {}, askWho: "", askKey: null, drafts: {}, replyDrafts: {}, showOld: {}, syncing: false, syncAgain: false,
+};
 let ENC = null;
 
 async function deriveRaw(pw, salt, iter) {
@@ -87,9 +97,11 @@ async function onPassword(e) {
 }
 
 async function unlock(raw, instant) {
-  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt", "encrypt"]);
   const plain = await decryptWith(key, b64(ENC.iv), b64(ENC.ct));
   const { data, icons } = await gunzipJSON(plain);
+  const hk = await crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  state.token = hexOf(await crypto.subtle.sign("HMAC", hk, te.encode("brainos-tasks")));
   state.key = key;
   state.data = data;
   state.icons = icons;
@@ -111,6 +123,7 @@ function start(instant) {
   bind();
   clock();
   pollLive();
+  syncTasks();
   schedulePackets();
   let t;
   new ResizeObserver(() => {
@@ -441,7 +454,7 @@ function placeNodes(first) {
       el.className = `node st-${n.status}`;
       el.dataset.id = n.id;
       el.setAttribute("aria-label", n.name);
-      el.innerHTML = `<span class="ico">${iconHTML(n.icon)}</span><span class="dot"></span><span class="lbl">${esc(label(n))}</span>`;
+      el.innerHTML = `<span class="ico">${iconHTML(n.icon)}</span><span class="dot"></span><span class="tq" hidden></span><span class="lbl">${esc(label(n))}</span>`;
       if (first && !reduced) {
         el.classList.add("in");
         el.style.setProperty("--d", 700 + k * 16 + "ms");
@@ -455,6 +468,7 @@ function placeNodes(first) {
     el.style.top = it.y.toFixed(1) + "px";
   });
   paintDots();
+  paintBadges();
 }
 
 function paintDots() {
@@ -578,12 +592,16 @@ function selectDom(id) {
 /* Panel */
 function renderPanel(animate) {
   const box = $("#panelIn");
+  const focus = focusState();
+  const top = box.scrollTop;
+  state.askKey = askCtx().key;
   let html;
   if (state.sel) html = nodePanel(state.byId.get(state.sel));
   else if (state.dom) html = domPanel(state.data.domains[state.domIdx.get(state.dom)]);
   else html = overviewPanel();
   box.innerHTML = `<div class="${animate && !reduced ? "p-enter" : ""}">${html}</div>`;
-  if (animate) box.scrollTop = 0;
+  restoreDrafts(animate ? null : focus);
+  box.scrollTop = animate ? 0 : top;
 }
 
 function row(n, right) {
@@ -618,7 +636,8 @@ function overviewPanel() {
   return `
     <p class="p-kicker">Przegląd</p>
     <h2 class="p-title">Stan na ${fmtDate(D.updated)}</h2>
-    <p class="p-sub">${k.live} rzeczy działa całkiem samo, ${k.manual} wciąż robisz ręcznie. Kliknij ikonę, żeby zobaczyć, jak działa.</p>
+    <p class="p-sub">${k.live} rzeczy działa całkiem samo, ${k.manual} wciąż robisz ręcznie. Kliknij ikonę, żeby zobaczyć, jak działa, albo poproś agentów o coś.</p>
+    ${askBox(askCtx())}
     <div class="sec"><h4>Do decyzji</h4><div class="dec">${dec}</div></div>
     <div class="sec"><h4>Najwięcej ręcznej roboty</h4><div class="rows">${gaps}</div></div>
     <div class="sec"><h4>Najmocniejsze automaty</h4><div class="rows">${best}</div></div>
@@ -627,6 +646,7 @@ function overviewPanel() {
       <p>Środek pajęczyny to Ty. Im dalej od środka leży ikona, tym więcej dzieje się bez Ciebie. Jasny kształt to zasięg automatyzacji w każdej dziedzinie, a cienkie nitki łączą rzeczy, które ze sobą współpracują.</p>
       <p><i class="sd live"></i>działa samo &nbsp; <i class="sd ondemand"></i>na żądanie &nbsp; <i class="sd rare"></i>rzadko &nbsp; <i class="sd idle"></i>chodzi na próżno &nbsp; <i class="sd err"></i>awaria</p>
       <p>Zielone kropki na nitkach pokazują, kto komu przekazuje sprawy. To ilustracja przepływu, a nie zdarzenia na żywo; stan na żywo pokazują kropki przy ikonach i pasek u góry.</p>
+      <p>Prośbę wpisujesz w panelu dowolnej rzeczy. Biorą ją w wyścigu agenci, którzy to umieją: Claude na Macu i Houston w ChatGPT. Białe kropki biegną od agenta do rzeczy, nad którą właśnie pracuje, a liczba na ikonie to otwarte prośby.</p>
     </div>`;
 }
 
@@ -668,6 +688,7 @@ function nodePanel(n) {
   return `
     <div class="p-head"><div class="ic">${iconHTML(n.icon)}</div><div><p class="p-kicker">${esc(dom.name)}</p><h2 class="p-title">${esc(n.name)}</h2>${n.sub ? `<p class="p-sub">${esc(n.sub)}</p>` : ""}</div></div>
     <div class="pills">${pills.join("")}</div>
+    ${askBox(askCtx())}
     <div class="lvl"><b>${n.level}<small>%</small></b><span class="cap">${caption(n.level)}</span>
       <div class="bar2" style="--v:${n.level}"><i></i><s style="left:25%"></s><s style="left:50%"></s><s style="left:75%"></s></div>
       <div class="ends"><span>robisz Ty</span><span>dzieje się samo</span></div></div>
@@ -695,7 +716,300 @@ function domPanel(d) {
       <div class="bar2" style="--v:${v}"><i></i><s style="left:25%"></s><s style="left:50%"></s><s style="left:75%"></s></div>
       <div class="ends"><span>robisz Ty</span><span>dzieje się samo</span></div></div>
     <p class="tag">${esc(d.desc)}</p>
+    ${askBox(askCtx())}
     <div class="sec"><h4>W tej dziedzinie</h4><div class="rows">${list}</div></div>`;
+}
+
+/* Request queue shared by the agents */
+async function sealObj(obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, state.key, te.encode(JSON.stringify(obj))));
+  return JSON.stringify({ iv: tob64(iv), ct: tob64(ct) });
+}
+async function unsealObj(s) {
+  try {
+    const j = JSON.parse(s);
+    return JSON.parse(new TextDecoder().decode(await decryptWith(state.key, b64(j.iv), b64(j.ct))));
+  } catch {
+    return {};
+  }
+}
+async function tapi(path, body) {
+  const r = await fetch(API + path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: `Bearer ${state.token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+  if (!r.ok) throw new Error(String(r.status));
+  return r.json();
+}
+
+function askCtx() {
+  if (state.sel) {
+    const n = state.byId.get(state.sel);
+    const d = state.data.domains[state.domIdx.get(n.domain)];
+    return { key: n.id, node: n.id, agents: n.agents || ["claude"], name: n.name, ctx: { name: n.name, sub: n.sub || "", domain: d.name, about: n.tag || "" } };
+  }
+  if (state.dom) {
+    const d = state.data.domains[state.domIdx.get(state.dom)];
+    const agents = [...new Set(state.data.nodes.filter((n) => n.domain === d.id).flatMap((n) => n.agents || ["claude"]))];
+    return { key: `dom:${d.id}`, node: `dom:${d.id}`, agents, name: d.name, ctx: { name: d.name, domain: d.name, about: d.desc } };
+  }
+  return { key: "brainos", node: "brainos", agents: ["claude", "houston"], name: "Brain OS", ctx: { name: "Brain OS", domain: "całość", about: "Prośba ogólna, nie przy jednej rzeczy." } };
+}
+
+function agentHint(pool) {
+  const o = state.online;
+  return pool
+    .map((a) => {
+      if (a === "claude") return o.claude ? "Claude na Macu" : o.mac ? "Claude czeka na zalogowanie na Macu" : "Mac śpi, Claude weźmie po obudzeniu";
+      if (a === "houston") return o.houston ? "Houston budzi się sam" : "Houston jeszcze niepodłączony";
+      return "";
+    })
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function askBox(c) {
+  const pool = c.agents.filter((a) => AG_NODE[a]);
+  const who = pool.includes(state.askWho) ? state.askWho : "";
+  const chips =
+    pool.length > 1
+      ? `<button class="who${who === "" ? " on" : ""}" data-tact="who" data-who="">Kto pierwszy</button>` + pool.map((a) => `<button class="who${who === a ? " on" : ""}" data-tact="who" data-who="${a}">${AG[a]}</button>`).join("")
+      : `<span class="who on solo">${AG[pool[0]]}</span>`;
+  const ph = c.key === "brainos" ? "Poproś agentów o cokolwiek…" : `Poproś o coś przy: ${c.name}`;
+  return `<div class="ask"><div class="ask-box"><textarea id="ask" rows="1" maxlength="4000" placeholder="${esc(ph)}" aria-label="${esc(ph)}"></textarea><button class="ask-send" data-tact="send" aria-label="Wyślij"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></div><div class="ask-who"><span class="ask-l">Weźmie</span>${chips}<span class="ask-hint" id="askHint">${esc(agentHint(pool))}</span></div></div><div class="tasks" id="tasks">${tasksHTML(c.key)}</div>`;
+}
+
+function md(s) {
+  const lines = esc(s).split("\n");
+  let html = "";
+  let list = false;
+  let para = [];
+  const flush = () => {
+    if (para.length) html += `<p>${para.join("<br>")}</p>`;
+    para = [];
+  };
+  for (const raw of lines) {
+    const m = raw.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/);
+    if (m) {
+      flush();
+      if (!list) html += "<ul>";
+      list = true;
+      html += `<li>${m[1]}</li>`;
+      continue;
+    }
+    if (list) html += "</ul>";
+    list = false;
+    if (!raw.trim()) flush();
+    else para.push(raw);
+  }
+  flush();
+  if (list) html += "</ul>";
+  return html
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+}
+
+function nodeName(key) {
+  if (state.byId.has(key)) return state.byId.get(key).name;
+  if (key.startsWith("dom:")) return state.data.domains[state.domIdx.get(key.slice(4))]?.name || key;
+  if (key === "imessage") return "Wiadomości";
+  return "Brain OS";
+}
+
+function taskCard(t, showNode) {
+  const pool = t.agents.split(",");
+  const a = t.agent;
+  const st = t.status;
+  let label;
+  let dot;
+  if (st === "new") {
+    label = pool.length === 1 ? `Czeka na ${AG_ACC[pool[0]]}` : "Czeka, kto pierwszy weźmie";
+    if (pool.length === 1 && pool[0] === "houston" && !state.online.houston) label += " (niepodłączony)";
+    dot = "wait";
+  } else if (st === "taken") [label, dot] = [`${AG[a]} pracuje`, "live"];
+  else if (st === "followup") [label, dot] = [`${AG[a]} czyta odpowiedź`, "live"];
+  else if (st === "needs") [label, dot] = [`${AG[a]} pyta Cię`, "ondemand"];
+  else if (st === "done") [label, dot] = [`Gotowe · ${AG[a]}`, "done"];
+  else if (st === "failed") [label, dot] = [`Nie wyszło${a ? ` · ${AG[a]}` : ""}`, "err"];
+  else [label, dot] = ["Anulowane", "sleep"];
+  const src = t.src !== "jurek" ? `<span class="task-src">${AG[t.src]} → ${pool.map((x) => AG[x]).join(" / ")}</span>` : "";
+  const where = showNode ? (state.byId.has(t.node) ? `<button class="task-node" data-go="${t.node}">${esc(nodeName(t.node))}</button>` : t.node.startsWith("dom:") ? `<button class="task-node" data-dom="${t.node.slice(4)}">${esc(nodeName(t.node))}</button>` : `<span class="task-node">${esc(nodeName(t.node))}</span>`) : "";
+  const cancel = st === "new" && t.src === "jurek" && !t.local ? `<button class="t-x" data-tact="cancel" data-id="${t.id}">Anuluj</button>` : "";
+  let evs = "";
+  let prog = null;
+  for (const e of t.events) {
+    const txt = e.data?.text || "";
+    if (e.kind === "progress") {
+      prog = txt;
+      continue;
+    }
+    if (e.kind === "reply") evs += `<div class="ev ev-reply"><b>${e.who === "jurek" ? "Ty" : AG[e.who]}</b><p>${esc(txt)}</p></div>`;
+    else evs += `<div class="ev ev-${e.kind}"><b>${AG[e.who] || e.who}${e.kind === "question" ? " pyta" : e.kind === "error" ? ": błąd" : ""}</b><div class="md">${md(txt)}</div></div>`;
+  }
+  const working = st === "taken" || st === "followup";
+  const progLine = working ? `<p class="task-prog"><i></i>${esc(prog || "Zaczyna")}</p>` : "";
+  const canReply = ["needs", "done", "failed"].includes(st) && a && a !== "mac";
+  const reply = canReply ? `<div class="t-reply"><input data-reply="${t.id}" maxlength="4000" placeholder="${st === "needs" ? "Odpowiedz…" : "Dopisz coś albo poproś o więcej…"}"><button data-tact="reply" data-id="${t.id}">Wyślij</button></div>` : "";
+  return `<div class="task st-${st}" data-task="${t.id}"><div class="task-top"><i class="sd ${dot}"></i><b>${label}</b>${src}${where}<span class="tt">${ago(t.created)}</span>${cancel}</div><p class="task-q">${esc(t.data?.text || "")}</p>${evs}${progLine}${reply}</div>`;
+}
+
+function tasksHTML(key) {
+  const all = [...state.tasks.values()].filter((t) => key === "brainos" || t.node === key).sort((x, y) => y.created - x.created);
+  if (!all.length) return "";
+  const shown = state.showOld[key] ? all : all.filter((t, i) => i < 3 || OPEN_ST.includes(t.status));
+  const rest = all.length - shown.length;
+  return shown.map((t) => taskCard(t, key === "brainos")).join("") + (rest > 0 ? `<button class="t-older" data-tact="older" data-key="${esc(key)}">Starsze prośby: ${rest}</button>` : state.showOld[key] && all.length > 3 ? `<button class="t-older" data-tact="older" data-key="${esc(key)}">Zwiń</button>` : "");
+}
+
+function focusState() {
+  const a = document.activeElement;
+  if (!a || !$("#panelIn").contains(a)) return null;
+  return { id: a.id, reply: a.dataset?.reply, pos: a.selectionStart };
+}
+
+function grow(ta) {
+  ta.style.height = "auto";
+  ta.style.height = Math.min(ta.scrollHeight, 168) + "px";
+  ta.closest(".ask-box")?.classList.toggle("has", !!ta.value.trim());
+}
+
+function restoreDrafts(focus) {
+  const ask = $("#ask");
+  if (ask && state.drafts[state.askKey]) {
+    ask.value = state.drafts[state.askKey];
+    grow(ask);
+  }
+  for (const inp of document.querySelectorAll("#tasks input[data-reply]")) if (state.replyDrafts[inp.dataset.reply]) inp.value = state.replyDrafts[inp.dataset.reply];
+  if (!focus) return;
+  const el = focus.reply ? $(`#tasks input[data-reply="${focus.reply}"]`) : focus.id === "ask" ? ask : null;
+  if (el) {
+    el.focus();
+    if (focus.pos != null) el.setSelectionRange(focus.pos, focus.pos);
+  }
+}
+
+function renderTasks() {
+  const box = $("#tasks");
+  if (box) {
+    const focus = focusState();
+    box.innerHTML = tasksHTML(state.askKey);
+    restoreDrafts(focus && focus.id !== "ask" ? focus : null);
+    const c = askCtx();
+    const hint = $("#askHint");
+    if (hint) hint.textContent = agentHint(c.agents.filter((a) => AG_NODE[a]));
+  }
+  paintBadges();
+}
+
+function paintBadges() {
+  const open = new Map();
+  for (const t of state.tasks.values()) {
+    if (!OPEN_ST.includes(t.status)) continue;
+    const o = open.get(t.node) || { n: 0, work: false, needs: false };
+    o.n++;
+    if (t.status === "taken" || t.status === "followup") o.work = true;
+    if (t.status === "needs") o.needs = true;
+    open.set(t.node, o);
+  }
+  for (const el of document.querySelectorAll(".node")) {
+    const tq = el.querySelector(".tq");
+    const o = open.get(el.dataset.id);
+    tq.hidden = !o;
+    if (!o) continue;
+    tq.textContent = o.needs ? "?" : o.n;
+    tq.className = "tq" + (o.work ? " work" : "") + (o.needs ? " needs" : "");
+  }
+}
+
+async function syncTasks() {
+  if (state.syncing) {
+    state.syncAgain = true;
+    return;
+  }
+  state.syncing = true;
+  clearTimeout(state.taskT);
+  try {
+    const j = await tapi(`/t?since=${state.taskSince}`);
+    const seen = j.seen || {};
+    const online = { claude: j.now - (seen.claude || 0) < 90000, houston: j.now - (seen.houston || 0) < 4 * 864e5, mac: j.now - (seen.mac || 0) < 90000 };
+    let changed = JSON.stringify(online) !== JSON.stringify(state.online);
+    state.online = online;
+    for (const t of j.tasks) {
+      const old = state.tasks.get(t.id);
+      if (old && !old.local && old.updated === t.updated && old.events.length === t.events.length) continue;
+      t.data = old?.data && !old.local ? old.data : await unsealObj(t.body);
+      const cache = new Map((old?.events || []).map((e) => [e.id, e.data]));
+      for (const e of t.events) e.data = cache.get(e.id) || (await unsealObj(e.body));
+      state.tasks.set(t.id, t);
+      changed = true;
+    }
+    state.taskSince = Math.max(state.taskSince, j.now - 4000);
+    if (changed) renderTasks();
+  } catch {}
+  state.syncing = false;
+  const busy = [...state.tasks.values()].some((t) => ["new", "taken", "followup"].includes(t.status));
+  if (state.syncAgain) {
+    state.syncAgain = false;
+    return syncTasks();
+  }
+  state.taskT = setTimeout(syncTasks, document.hidden ? 60000 : busy ? 2500 : 15000);
+}
+
+async function sendAsk() {
+  const ta = $("#ask");
+  const text = ta?.value.trim();
+  if (!text) return;
+  const c = askCtx();
+  const pool = c.agents.filter((a) => AG_NODE[a]);
+  const agents = pool.includes(state.askWho) ? [state.askWho] : pool;
+  const id = hexOf(crypto.getRandomValues(new Uint8Array(8)));
+  const t = { id, node: c.node, agents: agents.join(","), status: "new", agent: null, src: "jurek", created: Date.now(), updated: 0, data: { text, ctx: c.ctx }, events: [], local: true };
+  state.tasks.set(id, t);
+  ta.value = "";
+  state.drafts[c.key] = "";
+  grow(ta);
+  renderTasks();
+  try {
+    await tapi("/t", { id, node: c.node, agents, src: "jurek", body: await sealObj({ text, ctx: c.ctx }) });
+    t.local = false;
+  } catch {
+    t.status = "failed";
+    t.events.push({ id: "x" + id, who: "system", kind: "error", data: { text: "Nie wysłało się. Sprawdź internet i spróbuj jeszcze raz." } });
+    renderTasks();
+    return;
+  }
+  syncTasks();
+}
+
+async function sendReply(id) {
+  const inp = $(`#tasks input[data-reply="${id}"]`);
+  const text = inp?.value.trim();
+  const t = state.tasks.get(id);
+  if (!text || !t) return;
+  t.events.push({ id: "r" + Date.now(), who: "jurek", kind: "reply", data: { text } });
+  if (t.agent && ["needs", "done", "failed"].includes(t.status)) t.status = "followup";
+  state.replyDrafts[id] = "";
+  renderTasks();
+  try {
+    await tapi(`/t/${id}/ev`, { who: "jurek", kind: "reply", body: await sealObj({ text }) });
+  } catch {}
+  syncTasks();
+}
+
+async function cancelTask(id) {
+  const t = state.tasks.get(id);
+  if (!t) return;
+  try {
+    await tapi(`/t/${id}/ev`, { who: "jurek", kind: "cancel" });
+    t.status = "cancelled";
+  } catch {}
+  renderTasks();
+  syncTasks();
 }
 
 /* Live status */
@@ -748,6 +1062,28 @@ function schedulePackets() {
     setTimeout(tick, 1500 + Math.random() * 1700);
   };
   setTimeout(tick, 2800);
+  const work = () => {
+    if (!document.hidden) taskPackets();
+    setTimeout(work, 1100);
+  };
+  setTimeout(work, 1600);
+}
+
+function shoot(d, cls, r, dur) {
+  const fx = $("#fxSvg");
+  const c = svgEl("circle", { class: cls, r }, fx);
+  const m = svgEl("animateMotion", { dur: dur + "s", fill: "freeze", begin: "indefinite", path: d, calcMode: "spline", keyTimes: "0;1", keyPoints: "0;1", keySplines: ".45 0 .25 1" }, c);
+  m.beginElement();
+  setTimeout(() => c.remove(), dur * 1000 + 100);
+}
+
+function taskPackets() {
+  for (const t of state.tasks.values()) {
+    if (t.status !== "taken" && t.status !== "followup") continue;
+    const from = AG_NODE[t.agent];
+    if (!from || from === t.node || !state.pos.has(from) || !state.pos.has(t.node)) continue;
+    shoot(linkPath(from, t.node), "pkt pkt-task", Math.max(2.4, state.geo.R * 0.0085), 1.6);
+  }
 }
 
 function packet() {
@@ -760,11 +1096,7 @@ function packet() {
   if (state.sel) pool = pool.filter((l) => l.a === state.sel || l.b === state.sel);
   if (!pool.length) return;
   const l = pool[Math.floor(Math.random() * pool.length)];
-  const fx = $("#fxSvg");
-  const c = svgEl("circle", { class: "pkt", r: Math.max(1.8, state.geo.R * 0.0062) }, fx);
-  const m = svgEl("animateMotion", { dur: "1.9s", fill: "freeze", begin: "indefinite", path: l.d, calcMode: "spline", keyTimes: "0;1", keyPoints: "0;1", keySplines: ".45 0 .25 1" }, c);
-  m.beginElement();
-  setTimeout(() => c.remove(), 2000);
+  shoot(l.d, "pkt", Math.max(1.8, state.geo.R * 0.0062), 1.9);
 }
 
 /* Prefs, keys, binding */
@@ -806,7 +1138,41 @@ function bind() {
     state.hov = null;
     updateClasses();
   });
+  const panel = $("#panel");
+  panel.addEventListener("input", (e) => {
+    if (e.target.id === "ask") {
+      state.drafts[state.askKey] = e.target.value;
+      grow(e.target);
+    } else if (e.target.dataset.reply) state.replyDrafts[e.target.dataset.reply] = e.target.value;
+  });
+  panel.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Enter" && e.target.id === "ask" && !e.shiftKey) {
+      e.preventDefault();
+      sendAsk();
+    } else if (e.key === "Enter" && e.target.dataset.reply) {
+      e.preventDefault();
+      sendReply(e.target.dataset.reply);
+    } else if (e.key === "Escape" && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) e.target.blur();
+  });
   document.addEventListener("click", (e) => {
+    const ta = e.target.closest("[data-tact]");
+    if (ta) {
+      const a = ta.dataset.tact;
+      if (a === "send") sendAsk();
+      if (a === "reply") sendReply(ta.dataset.id);
+      if (a === "cancel") cancelTask(ta.dataset.id);
+      if (a === "who") {
+        state.askWho = ta.dataset.who;
+        for (const b of document.querySelectorAll(".who[data-tact]")) b.classList.toggle("on", b === ta);
+        $("#ask")?.focus();
+      }
+      if (a === "older") {
+        state.showOld[ta.dataset.key] = !state.showOld[ta.dataset.key];
+        renderTasks();
+      }
+      return;
+    }
     const go = e.target.closest("[data-go]");
     if (go) return select(go.dataset.go);
     const node = e.target.closest(".node");
@@ -843,7 +1209,7 @@ function bind() {
       updateClasses();
     });
   document.addEventListener("keydown", (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey || e.target.tagName === "INPUT") return;
+    if (e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
     const k = e.key.toLowerCase();
     if (k === "escape") {
       document.activeElement?.blur();
@@ -860,7 +1226,9 @@ function bind() {
     if (document.fullscreenElement) idleT = setTimeout(() => document.body.classList.add("idle"), 3000);
   });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) liveBadge();
+    if (document.hidden) return;
+    liveBadge();
+    syncTasks();
   });
 }
 
