@@ -1,0 +1,867 @@
+// Brain OS: unlocks the encrypted map, lays out the automation spider web, renders the side and detail panels and polls the live status from the Mac collector.
+const NS = "http://www.w3.org/2000/svg";
+const STATUS_URL = "https://brain-os.kalakasanyt.workers.dev/s";
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const tob64 = (u8) => btoa(String.fromCharCode(...u8));
+const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const EASE = "cubic-bezier(.22,.8,.24,1)";
+
+const ST = { live: "Działa samo", ondemand: "Na żądanie", rare: "Rzadko używane", idle: "Chodzi na próżno", manual: "Ręcznie", sleep: "Uśpione", dead: "Martwe", wait: "Czeka" };
+const ACTIVE = (n) => !["sleep", "dead", "idle"].includes(n.status) && n.w > 0;
+
+const GLYPHS = {
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/>',
+  bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.6 2H4.4z"/><path d="M10 21a2.2 2.2 0 0 0 4 0"/>',
+  check: '<rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M9 15l2 2 4-4"/>',
+  grade: '<path d="M4 20h16M7 16.5v-4M12 16.5V7.5M17 16.5v-6.5"/>',
+  cart: '<path d="M3 4h2.2l2.3 10.3a2 2 0 0 0 2 1.5h7.4a2 2 0 0 0 1.9-1.4L20.6 8H6.1"/><circle cx="9.5" cy="20" r="1.3"/><circle cx="17" cy="20" r="1.3"/>',
+  laptop: '<rect x="4.5" y="5" width="15" height="10.5" rx="1.8"/><path d="M2.5 19h19"/>',
+  dice: '<rect x="4" y="4" width="16" height="16" rx="4"/><circle cx="9" cy="9" r=".9"/><circle cx="15" cy="15" r=".9"/><circle cx="12" cy="12" r=".9"/>',
+  film: '<rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7.5 5v14M16.5 5v14M3 9.7h4.5M3 14.3h4.5M16.5 9.7H21M16.5 14.3H21"/>',
+  scissors: '<circle cx="6.5" cy="6.5" r="2.6"/><circle cx="6.5" cy="17.5" r="2.6"/><path d="M8.6 8.1 20 17M8.6 15.9 20 7"/>',
+  store: '<path d="M4 10h16M5.2 10l1.6-5h10.4l1.6 5M5.5 10v9.5h13V10M10 19.5v-5h4v5"/>',
+  rocket: '<path d="M12 2.8c3.2 2.6 4.6 6.2 4.4 10.4l-1.9 3.1h-5l-1.9-3.1C7.4 9 8.8 5.4 12 2.8z"/><circle cx="12" cy="10" r="1.7"/><path d="M7.7 13.2 5 16.6l2.9 1M16.3 13.2l2.7 3.4-2.9 1M10.3 19.5h3.4"/>',
+  shield: '<path d="M12 3l7.2 3v5.2c0 4.5-3 8-7.2 9.8-4.2-1.8-7.2-5.3-7.2-9.8V6z"/><path d="M9 12l2.1 2.1L15.2 10"/>',
+  brain: '<circle cx="6" cy="7" r="2.2"/><circle cx="18" cy="7" r="2.2"/><circle cx="12" cy="18" r="2.2"/><circle cx="12" cy="10.5" r="1.4"/><path d="M8 8l3 1.7M16 8l-3 1.7M12 12v3.8M7.2 9l3.8 7.3M16.8 9 13 16.3"/>',
+  archive: '<rect x="3.5" y="4" width="17" height="5" rx="1.5"/><path d="M5 9v9.2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/>',
+  wheat: '<path d="M12 21V6.5"/><path d="M12 11.5C9.6 11 8 9 8 6.5c2.4.5 4 2.5 4 5zM12 11.5c2.4-.5 4-2.5 4-5-2.4.5-4 2.5-4 5zM12 16.5c-2.4-.5-4-2.5-4-5 2.4.5 4 2.5 4 5zM12 16.5c2.4-.5 4-2.5 4-5-2.4.5-4 2.5-4 5zM12 6.5c-1.2-.9-1.6-2.4-1.1-3.8 1.3.8 1.8 2.3 1.1 3.8z"/>',
+  key: '<circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2.2"/>',
+};
+
+const state = { sel: null, dom: null, hov: null, hovDom: null, live: null, theme: "grafit", iconMode: "color", geo: null, pos: new Map() };
+let ENC = null;
+
+async function deriveRaw(pw, salt, iter) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: iter }, base, 256));
+}
+async function decryptWith(key, iv, ct) {
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct));
+}
+async function gunzipJSON(u8) {
+  const stream = new Blob([u8]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return JSON.parse(await new Response(stream).text());
+}
+
+async function boot() {
+  applyPrefs();
+  $("#lockForm").addEventListener("submit", onPassword);
+  try {
+    ENC = await (await fetch("data.enc", { cache: "no-cache" })).json();
+  } catch {
+    $("#lockErr").textContent = "Nie mogę wczytać danych.";
+    return;
+  }
+  const saved = localStorage.getItem("brainos.k");
+  if (saved && localStorage.getItem("brainos.salt") === ENC.salt) {
+    try {
+      await unlock(b64(saved), true);
+      return;
+    } catch {
+      localStorage.removeItem("brainos.k");
+    }
+  }
+  $("#pw").focus();
+}
+
+async function onPassword(e) {
+  e.preventDefault();
+  const pw = $("#pw").value;
+  if (!pw || !ENC || state.key) return;
+  $("#lockErr").textContent = "";
+  try {
+    const raw = await deriveRaw(pw, b64(ENC.salt), ENC.iter);
+    await unlock(raw, false);
+    localStorage.setItem("brainos.k", tob64(raw));
+    localStorage.setItem("brainos.salt", ENC.salt);
+  } catch {
+    const lock = $("#lock");
+    $("#lockErr").textContent = "Złe hasło";
+    lock.classList.remove("shake");
+    void lock.offsetWidth;
+    lock.classList.add("shake");
+    $("#pw").select();
+  }
+}
+
+async function unlock(raw, instant) {
+  const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+  const plain = await decryptWith(key, b64(ENC.iv), b64(ENC.ct));
+  const { data, icons } = await gunzipJSON(plain);
+  state.key = key;
+  state.data = data;
+  state.icons = icons;
+  start(instant);
+}
+
+function start(instant) {
+  const lock = $("#lock");
+  if (instant) lock.hidden = true;
+  else {
+    lock.classList.add("out");
+    setTimeout(() => (lock.hidden = true), 600);
+  }
+  $("#os").hidden = false;
+  prepare();
+  renderSide();
+  layout(true);
+  renderPanel(true);
+  bind();
+  clock();
+  pollLive();
+  schedulePackets();
+  let t;
+  new ResizeObserver(() => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      const st = $("#stage");
+      if (state.geo && st.clientWidth === state.geo.W && st.clientHeight === state.geo.H) return;
+      layout(false);
+    }, 90);
+  }).observe($("#stage"));
+}
+
+function wavg(list) {
+  const w = list.reduce((s, n) => s + n.w, 0);
+  return w ? list.reduce((s, n) => s + n.w * n.level, 0) / w : 0;
+}
+
+function prepare() {
+  const D = state.data;
+  state.byId = new Map(D.nodes.map((n) => [n.id, n]));
+  state.domIdx = new Map(D.domains.map((d, i) => [d.id, i]));
+  state.rel = new Map(D.nodes.map((n) => [n.id, new Set()]));
+  state.links = [];
+  const seen = new Set();
+  for (const n of D.nodes)
+    for (const t of n.links || []) {
+      if (!state.byId.has(t) || t === n.id) continue;
+      const k = [n.id, t].sort().join("|");
+      if (seen.has(k)) continue;
+      seen.add(k);
+      state.links.push({ a: n.id, b: t, agent: !!(n.agent || state.byId.get(t).agent) });
+      state.rel.get(n.id).add(t);
+      state.rel.get(t).add(n.id);
+    }
+  state.domAvg = D.domains.map((d) => wavg(D.nodes.filter((n) => n.domain === d.id && ACTIVE(n))));
+  state.active = D.nodes.filter(ACTIVE);
+  state.score = wavg(state.active);
+  const c = (f) => D.nodes.filter(f).length;
+  state.counts = {
+    live: c((n) => n.status === "live"),
+    ondemand: c((n) => n.status === "ondemand"),
+    manual: c((n) => n.status === "manual"),
+    idle: c((n) => n.status === "rare" || n.status === "idle"),
+    sleep: c((n) => n.status === "sleep" || n.status === "wait"),
+    dead: c((n) => n.status === "dead"),
+  };
+}
+
+function iconHTML(icon) {
+  const [kind, name] = icon.split(":");
+  const mono = state.iconMode === "mono";
+  if (kind === "app") {
+    const src = (mono && state.icons.mono[name]) || state.icons.app[name];
+    return `<img src="${src}" alt="" draggable="false">`;
+  }
+  if (kind === "si") {
+    const s = state.icons.si[name];
+    const bg = mono ? "var(--tile)" : s.bg;
+    const fg = mono ? "var(--tileFg)" : s.fg;
+    return `<svg class="tile" viewBox="0 0 24 24"><rect x="2.35" y="2.35" width="19.3" height="19.3" rx="4.35" fill="${bg}"/><g transform="translate(7.1 7.1) scale(.408)"><path d="${s.d}" fill="${fg}"/></g></svg>`;
+  }
+  return `<svg class="tile" viewBox="0 0 24 24"><rect x="2.35" y="2.35" width="19.3" height="19.3" rx="4.35" fill="var(--tile)"/><g transform="translate(6.6 6.6) scale(.45)" fill="none" stroke="var(--tileFg)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[name] || ""}</g></svg>`;
+}
+
+function caption(v) {
+  if (v >= 100) return "W pełni samo";
+  if (v >= 85) return "Prawie samo";
+  if (v >= 60) return "Głównie samo";
+  if (v >= 40) return "Pół na pół";
+  if (v >= 15) return "Głównie Ty";
+  if (v > 0) return "Prawie ręcznie";
+  return "Ręcznie";
+}
+
+function daysTo(date) {
+  const t = new Date(date + "T00:00:00");
+  const n = new Date();
+  n.setHours(0, 0, 0, 0);
+  return Math.round((t - n) / 864e5);
+}
+function dueText(d) {
+  if (d < 0) return "minęło";
+  if (d === 0) return "dziś";
+  if (d === 1) return "jutro";
+  return `za ${d} dni`;
+}
+function ago(ts) {
+  const m = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (m < 1) return "przed chwilą";
+  if (m < 60) return `${m} min temu`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} h temu`;
+  return `${Math.round(h / 24)} d temu`;
+}
+const fmtDate = (s) => new Date(s + "T12:00:00").toLocaleDateString("pl-PL", { day: "numeric", month: "long" });
+
+function effStatus(n) {
+  const chk = n.live && state.live?.checks?.[n.live];
+  return chk && chk.s === "err" ? "err" : n.status;
+}
+
+/* Side column */
+function renderSide() {
+  const D = state.data;
+  const k = state.counts;
+  const stat = (v, cls, txt) => `<div class="stat"><b>${v}</b><span><i class="sd ${cls}"></i>${txt}</span></div>`;
+  $("#side").innerHTML = `
+    <div class="side-head">
+      <h2>Poziom automatyzacji życia</h2>
+      <div class="score"><b id="scoreNum">${reduced ? Math.round(state.score) : 0}</b><span>%</span></div>
+      <p class="score-sub">${state.active.length} aktywnych rzeczy, ${k.live} z nich działa całkiem samo</p>
+    </div>
+    <div class="stats">
+      ${stat(k.live, "live", "działa samo")}${stat(k.ondemand, "ondemand", "na żądanie")}
+      ${stat(k.manual, "manual", "ręcznie")}${stat(k.idle, "rare", "rzadko")}
+      ${stat(k.sleep, "sleep", "uśpione")}${stat(k.dead, "dead", "martwe")}
+    </div>
+    <div class="doms">
+      <h3>Dziedziny</h3>
+      ${D.domains.map((d, i) => `<button class="dom-row" data-dom="${d.id}" style="--v:${state.domAvg[i].toFixed(1)};--d:${(0.5 + i * 0.05).toFixed(2)}s"><span>${esc(d.name)}</span><i></i><em>${Math.round(state.domAvg[i])}%</em></button>`).join("")}
+    </div>
+    <div class="legend">
+      <p><kbd>F</kbd> pełny ekran · <kbd>T</kbd> motyw · <kbd>M</kbd> ikony · <kbd>Esc</kbd> przegląd</p>
+    </div>`;
+  if (!reduced) countUp($("#scoreNum"), Math.round(state.score), 1300, 350);
+}
+
+function countUp(el, to, dur, delay) {
+  const t0 = performance.now() + delay;
+  const step = (t) => {
+    const p = Math.min(1, Math.max(0, (t - t0) / dur));
+    el.textContent = Math.round(to * (1 - Math.pow(1 - p, 3)));
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+/* Web layout */
+function svgEl(tag, attrs, parent) {
+  const el = document.createElementNS(NS, tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(el);
+  return el;
+}
+
+function layout(first) {
+  const stage = $("#stage");
+  const W = stage.clientWidth;
+  const H = stage.clientHeight;
+  if (!W || !H) return;
+  const n = state.data.domains.length;
+  const lblFs = Math.max(9.5, Math.min(13, H * 0.0125));
+  let R = (H / 2) * 0.83;
+  state.data.domains.forEach((d, i) => {
+    const c = Math.abs(Math.cos(-Math.PI / 2 + (i * 2 * Math.PI) / n));
+    if (c < 0.3) return;
+    const lw = d.name.length * lblFs * 0.74 + 8;
+    R = Math.min(R, (W / 2 - lw) / (1.1 * c));
+  });
+  const g = { W, H, cx: W / 2, cy: H / 2 + H * 0.005, R, n, r0: R * 0.27, hub: R * 0.13 };
+  g.ang = (i) => -Math.PI / 2 + (i * 2 * Math.PI) / n;
+  g.rad = (l) => g.r0 + ((R - g.r0) * l) / 100;
+  g.pt = (a, r) => ({ x: g.cx + Math.cos(a) * r, y: g.cy + Math.sin(a) * r });
+  g.s = Math.max(24, Math.min(58, R * 0.088));
+  g.fs = Math.max(9.5, Math.min(13.5, g.s * 0.31));
+  state.geo = g;
+  const web = $("#web");
+  Object.assign(web.style, { left: "0px", top: "0px", width: W + "px", height: H + "px" });
+  web.style.setProperty("--R", R + "px");
+  for (const id of ["#webSvg", "#linkSvg", "#fxSvg"]) $(id).setAttribute("viewBox", `0 0 ${W} ${H}`);
+  drawWeb(first);
+  placeNodes(first);
+  drawLinks(first);
+  placeLabels(first);
+  placeHub(first);
+  updateClasses();
+}
+
+function sagPath(a1, a2, r, sag) {
+  const g = state.geo;
+  const p1 = g.pt(a1, r);
+  const p2 = g.pt(a2, r);
+  const c = g.pt((a1 + a2) / 2, r * sag);
+  return `M${p1.x.toFixed(1)},${p1.y.toFixed(1)}Q${c.x.toFixed(1)},${c.y.toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+}
+
+function drawWeb(first) {
+  const g = state.geo;
+  const svg = $("#webSvg");
+  svg.innerHTML = "";
+  const half = Math.PI / g.n;
+  const wedges = svgEl("g", {}, svg);
+  state.data.domains.forEach((d, i) => {
+    const a1 = g.ang(i) - half;
+    const a2 = g.ang(i) + half;
+    const p1 = g.pt(a1, g.hub);
+    const p2 = g.pt(a1, g.R * 1.06);
+    const p3 = g.pt(a2, g.R * 1.06);
+    const p4 = g.pt(a2, g.hub);
+    svgEl("path", { class: "wedge", "data-dom": d.id, d: `M${p1.x},${p1.y}L${p2.x},${p2.y}A${g.R * 1.06},${g.R * 1.06} 0 0 1 ${p3.x},${p3.y}L${p4.x},${p4.y}A${g.hub},${g.hub} 0 0 0 ${p1.x},${p1.y}z` }, wedges);
+  });
+  const threads = svgEl("g", {}, svg);
+  const levels = [0, 12.5, 25, 37.5, 50, 62.5, 75, 87.5, 100];
+  const sagBase = Math.cos(half);
+  levels.forEach((l, k) => {
+    const r = g.rad(l);
+    const main = l % 25 === 0;
+    const grp = svgEl("g", {}, threads);
+    let d = "";
+    for (let i = 0; i < g.n; i++) d += sagPath(g.ang(i), g.ang(i + 1), r, sagBase - 0.055 - (l / 100) * 0.03);
+    svgEl("path", { class: "thread" + (main ? " main" : ""), d }, grp);
+    if (first && !reduced) grp.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 650, delay: 260 + k * 70, easing: EASE, fill: "backwards" });
+  });
+  const spokes = svgEl("g", {}, svg);
+  for (let i = 0; i < g.n; i++) {
+    const a = g.ang(i);
+    const p1 = g.pt(a, g.hub);
+    const p2 = g.pt(a, g.R * 1.045);
+    const line = svgEl("line", { class: "spoke", x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }, spokes);
+    if (first && !reduced) {
+      const len = g.R * 1.045 - g.hub;
+      line.style.strokeDasharray = len;
+      line.animate([{ strokeDashoffset: len }, { strokeDashoffset: 0 }], { duration: 760, delay: i * 32, easing: EASE, fill: "backwards" });
+    }
+  }
+  const lblA = g.ang(0) - half;
+  const rl = svgEl("g", {}, svg);
+  [0, 25, 50, 75, 100].forEach((l) => {
+    const p = g.pt(lblA, g.rad(l));
+    const t = svgEl("text", { class: "ringlbl", x: p.x, y: p.y + 3, "text-anchor": "middle" }, rl);
+    t.textContent = l === 100 ? "100%" : String(l);
+  });
+  if (first && !reduced) rl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, delay: 900, fill: "backwards" });
+  const radarG = svgEl("g", { transform: `translate(${g.cx},${g.cy})` }, svg);
+  const pts = state.domAvg.map((v, i) => {
+    const a = g.ang(i);
+    const r = g.rad(v);
+    return { x: Math.cos(a) * r, y: Math.sin(a) * r, a, r };
+  });
+  let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % pts.length];
+    const am = p.a + half;
+    const rm = ((p.r + q.r) / 2) * (sagBase - 0.03);
+    d += `Q${(Math.cos(am) * rm).toFixed(1)},${(Math.sin(am) * rm).toFixed(1)} ${q.x.toFixed(1)},${q.y.toFixed(1)}`;
+  }
+  const radar = svgEl("path", { class: "radar", d: d + "z" }, radarG);
+  const dots = svgEl("g", {}, radarG);
+  pts.forEach((p) => svgEl("circle", { class: "radar-dot", cx: p.x, cy: p.y, r: Math.max(1.6, g.R * 0.0055) }, dots));
+  if (first && !reduced) {
+    radar.animate([{ transform: "scale(.12)", opacity: 0 }, { transform: "scale(1)", opacity: 1 }], { duration: 1100, delay: 620, easing: "cubic-bezier(.16,1,.3,1)", fill: "backwards" });
+    dots.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 500, delay: 1500, fill: "backwards" });
+  }
+}
+
+function placeNodes(first) {
+  const g = state.geo;
+  const D = state.data;
+  const half = Math.PI / g.n;
+  const spread = half * 0.95;
+  const label = (n) => n.short || n.name;
+  const items = D.nodes.map((n) => {
+    const i = state.domIdx.get(n.domain);
+    const lw = label(n).length * g.fs * 0.55 + 4;
+    const rt = g.rad(n.level);
+    const low = n.level <= 10;
+    return { n, i, base: g.ang(i), rt, lo: rt - g.R * (low ? 0.03 : 0.1), hi: rt + g.R * (low ? 0.2 : 0.1), w: Math.max(g.s, lw), h: g.s + g.fs * 1.3 + 2, a: 0, r: rt };
+  });
+  const byDom = new Map();
+  for (const it of items) (byDom.get(it.i) || byDom.set(it.i, []).get(it.i)).push(it);
+  for (const list of byDom.values()) {
+    list.sort((a, b) => a.rt - b.rt || b.n.w - a.n.w);
+    list.forEach((it, k) => {
+      const m = list.length;
+      const t = m === 1 ? 0 : (k / (m - 1)) * 2 - 1;
+      it.a = it.base + t * spread * 0.7 * (k % 2 ? -1 : 1);
+    });
+  }
+  const minR = g.hub + g.s * 0.72 + 4;
+  const maxR = g.R * 1.03;
+  const xy = (it) => {
+    it.x = g.cx + Math.cos(it.a) * it.r;
+    it.y = g.cy + Math.sin(it.a) * it.r;
+    it.by = it.y + (it.h - g.s) / 2;
+  };
+  items.forEach(xy);
+  const gap = Math.max(3, g.s * 0.12);
+  for (let iter = 0; iter < 420; iter++) {
+    let worst = 0;
+    for (let p = 0; p < items.length; p++)
+      for (let q = p + 1; q < items.length; q++) {
+        const A = items[p];
+        const B = items[q];
+        const ox = (A.w + B.w) / 2 + gap - Math.abs(A.x - B.x);
+        const oy = (A.h + B.h) / 2 + gap - Math.abs(A.by - B.by);
+        if (ox <= 0 || oy <= 0) continue;
+        worst = Math.max(worst, Math.min(ox, oy));
+        let dx = 0;
+        let dy = 0;
+        if (ox < oy) dx = (A.x < B.x ? -1 : 1) * ox * 0.5;
+        else dy = (A.by < B.by ? -1 : 1) * oy * 0.5;
+        for (const [it, sx, sy] of [[A, dx, dy], [B, -dx, -dy]]) {
+          const ca = Math.cos(it.a);
+          const sa = Math.sin(it.a);
+          it.a += (sx * -sa + sy * ca) / Math.max(it.r, 1);
+          it.r += (sx * ca + sy * sa) * 0.85;
+        }
+      }
+    for (const it of items) {
+      it.r += (it.rt - it.r) * 0.012;
+      it.a += (it.base - it.a) * 0.002;
+      it.a = Math.max(it.base - spread, Math.min(it.base + spread, it.a));
+      it.r = Math.max(Math.max(minR, it.lo), Math.min(it.hi, maxR, it.r));
+      xy(it);
+    }
+    if (worst < 0.5 && iter > 40) break;
+  }
+  const box = $("#nodes");
+  if (first) box.innerHTML = "";
+  const order = [...items].sort((a, b) => a.i - b.i || a.r - b.r);
+  order.forEach((it, k) => {
+    const n = it.n;
+    state.pos.set(n.id, { x: it.x, y: it.y });
+    let el = box.querySelector(`[data-id="${n.id}"]`);
+    if (!el) {
+      el = document.createElement("button");
+      el.className = `node st-${n.status}`;
+      el.dataset.id = n.id;
+      el.setAttribute("aria-label", n.name);
+      el.innerHTML = `<span class="ico">${iconHTML(n.icon)}</span><span class="dot"></span><span class="lbl">${esc(label(n))}</span>`;
+      if (first && !reduced) {
+        el.classList.add("in");
+        el.style.setProperty("--d", 700 + k * 16 + "ms");
+        el.addEventListener("animationend", () => el.classList.remove("in"), { once: true });
+      }
+      box.appendChild(el);
+    }
+    el.style.setProperty("--s", g.s.toFixed(1) + "px");
+    el.style.setProperty("--fs", g.fs.toFixed(1) + "px");
+    el.style.left = it.x.toFixed(1) + "px";
+    el.style.top = it.y.toFixed(1) + "px";
+  });
+  paintDots();
+}
+
+function paintDots() {
+  for (const el of document.querySelectorAll(".node")) {
+    const n = state.byId.get(el.dataset.id);
+    const st = effStatus(n);
+    const dot = el.querySelector(".dot");
+    const show = st === "err" || ["live", "ondemand", "rare", "idle", "wait"].includes(st);
+    dot.className = "dot" + (show ? ` sd ${st}` : "");
+    dot.hidden = !show;
+  }
+}
+
+function linkPath(fromId, toId) {
+  const g = state.geo;
+  const A = state.pos.get(fromId);
+  const B = state.pos.get(toId);
+  const mx = (A.x + B.x) / 2 - g.cx;
+  const my = (A.y + B.y) / 2 - g.cy;
+  const sameDom = state.byId.get(fromId).domain === state.byId.get(toId).domain;
+  const f = sameDom ? 1.18 : 0.5;
+  return `M${A.x.toFixed(1)},${A.y.toFixed(1)}Q${(g.cx + mx * f).toFixed(1)},${(g.cy + my * f).toFixed(1)} ${B.x.toFixed(1)},${B.y.toFixed(1)}`;
+}
+
+function drawLinks(first) {
+  const svg = $("#linkSvg");
+  svg.innerHTML = "";
+  for (const l of state.links) {
+    const A = state.byId.get(l.a);
+    const from = A.agent ? l.a : state.byId.get(l.b).agent ? l.b : l.a;
+    const to = from === l.a ? l.b : l.a;
+    l.from = from;
+    l.to = to;
+    l.d = linkPath(from, to);
+    l.el = svgEl("path", { class: "link" + (l.agent ? " agent" : ""), d: l.d }, svg);
+  }
+  if (first && !reduced) svg.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 900, delay: 1500, fill: "backwards" });
+}
+
+function placeLabels(first) {
+  const g = state.geo;
+  const box = $("#labels");
+  box.innerHTML = "";
+  state.data.domains.forEach((d, i) => {
+    const a = g.ang(i);
+    const p = g.pt(a, g.R * 1.1);
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const el = document.createElement("button");
+    el.className = "dlbl";
+    el.dataset.dom = d.id;
+    el.innerHTML = `<b>${esc(d.name)}</b><em>${Math.round(state.domAvg[i])}%</em>`;
+    let tx = "-50%";
+    let ty = "-50%";
+    if (c > 0.3) {
+      tx = "0%";
+      el.style.textAlign = "left";
+    } else if (c < -0.3) {
+      tx = "-100%";
+      el.style.textAlign = "right";
+    } else ty = s < 0 ? "-100%" : "0%";
+    el.style.left = p.x + "px";
+    el.style.top = p.y + "px";
+    el.style.transform = `translate(${tx},${ty})`;
+    box.appendChild(el);
+    if (first && !reduced) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, delay: 500 + i * 40, fill: "backwards" });
+  });
+}
+
+function placeHub(first) {
+  const g = state.geo;
+  const hub = $("#hub");
+  const d = g.hub * 2;
+  Object.assign(hub.style, { width: d + "px", height: d + "px", left: g.cx - g.hub + "px", top: g.cy - g.hub + "px" });
+  hub.innerHTML = `<div><b style="font-size:${(g.hub * 0.42).toFixed(1)}px">${esc(state.data.owner)}</b><small style="font-size:${Math.max(8, g.hub * 0.13).toFixed(1)}px">środek = Ty</small></div>`;
+  hub.title = "Przegląd";
+  if (first && !reduced) hub.animate([{ opacity: 0, transform: "scale(.7)" }, { opacity: 1, transform: "scale(1)" }], { duration: 700, delay: 150, easing: "cubic-bezier(.2,1.25,.32,1)", fill: "backwards" });
+}
+
+/* State and classes */
+function updateClasses() {
+  const sel = state.sel;
+  const rel = sel ? state.rel.get(sel) : null;
+  const hov = !sel && state.hov;
+  const hrel = hov ? state.rel.get(hov) : null;
+  const body = document.body;
+  body.classList.toggle("has-sel", !!sel);
+  body.classList.toggle("has-dom", !!state.dom);
+  body.classList.toggle("has-hov", !!hov);
+  for (const el of document.querySelectorAll(".node")) {
+    const id = el.dataset.id;
+    const n = state.byId.get(id);
+    el.classList.toggle("is-sel", id === sel);
+    el.classList.toggle("is-rel", !!rel?.has(id));
+    el.classList.toggle("is-hov", id === hov);
+    el.classList.toggle("is-hrel", !!hrel?.has(id));
+    el.classList.toggle("in-dom", !!state.dom && n.domain === state.dom);
+  }
+  for (const l of state.links) {
+    l.el.classList.toggle("on", !!sel && (l.a === sel || l.b === sel));
+    l.el.classList.toggle("hov", !!hov && (l.a === hov || l.b === hov));
+  }
+  const domOn = state.dom || state.hovDom;
+  for (const el of document.querySelectorAll(".wedge")) el.classList.toggle("on", el.dataset.dom === domOn);
+  for (const el of document.querySelectorAll(".dlbl, .dom-row")) el.classList.toggle("on", el.dataset.dom === domOn);
+}
+
+function select(id) {
+  state.sel = id;
+  state.dom = null;
+  updateClasses();
+  renderPanel(true);
+}
+function selectDom(id) {
+  state.dom = state.dom === id ? null : id;
+  state.sel = null;
+  updateClasses();
+  renderPanel(true);
+}
+
+/* Panel */
+function renderPanel(animate) {
+  const box = $("#panelIn");
+  let html;
+  if (state.sel) html = nodePanel(state.byId.get(state.sel));
+  else if (state.dom) html = domPanel(state.data.domains[state.domIdx.get(state.dom)]);
+  else html = overviewPanel();
+  box.innerHTML = `<div class="${animate && !reduced ? "p-enter" : ""}">${html}</div>`;
+  if (animate) box.scrollTop = 0;
+}
+
+function row(n, right) {
+  return `<button class="row" data-go="${n.id}"><span class="ri">${iconHTML(n.icon)}</span><span class="rt"><b>${esc(n.name)}</b><span>${esc(right.sub)}</span></span><span class="rv">${right.v}</span></button>`;
+}
+const lvlBar = (v) => `<i style="--v:${v}"></i>${Math.round(v)}%`;
+const firstSentence = (s) => (s || "").split(/(?<=[.:!?])\s/)[0];
+
+function overviewPanel() {
+  const D = state.data;
+  const k = state.counts;
+  const dec = D.decisions
+    .map((x) => {
+      const due = x.date ? `<em>${dueText(daysTo(x.date))}</em>` : "";
+      const tag = x.node ? "button" : "div";
+      return `<${tag} class="dec-item"${x.node ? ` data-go="${x.node}"` : ""}><b>${esc(x.title)}${due}</b><span>${esc(x.text)}</span></${tag}>`;
+    })
+    .join("");
+  const gaps = [...state.active]
+    .filter((n) => n.status !== "live")
+    .sort((a, b) => (100 - b.level) * b.w - (100 - a.level) * a.w)
+    .slice(0, 6)
+    .map((n) => row(n, { sub: firstSentence(n.next) || n.tag, v: lvlBar(n.level) }))
+    .join("");
+  const best = D.nodes
+    .filter((n) => n.status === "live" && n.w > 0)
+    .sort((a, b) => b.level * b.w - a.level * a.w || b.w - a.w)
+    .slice(0, 5)
+    .map((n) => row(n, { sub: n.when || "", v: lvlBar(n.level) }))
+    .join("");
+  const grave = D.graveyard.map((x) => `<div><b>${esc(x.name)}</b>${esc(x.when)}, ${esc(x.why)}</div>`).join("");
+  return `
+    <p class="p-kicker">Przegląd</p>
+    <h2 class="p-title">Stan na ${fmtDate(D.updated)}</h2>
+    <p class="p-sub">${k.live} rzeczy działa całkiem samo, ${k.manual} wciąż robisz ręcznie. Kliknij ikonę, żeby zobaczyć, jak działa.</p>
+    <div class="sec"><h4>Do decyzji</h4><div class="dec">${dec}</div></div>
+    <div class="sec"><h4>Najwięcej ręcznej roboty</h4><div class="rows">${gaps}</div></div>
+    <div class="sec"><h4>Najmocniejsze automaty</h4><div class="rows">${best}</div></div>
+    <div class="sec"><h4>Cmentarz asystentów</h4><div class="grave">${grave}</div></div>
+    <div class="sec howto"><h4>Jak czytać</h4>
+      <p>Środek pajęczyny to Ty. Im dalej od środka leży ikona, tym więcej dzieje się bez Ciebie. Jasny kształt to zasięg automatyzacji w każdej dziedzinie, a cienkie nitki łączą rzeczy, które ze sobą współpracują.</p>
+      <p><i class="sd live"></i>działa samo &nbsp; <i class="sd ondemand"></i>na żądanie &nbsp; <i class="sd rare"></i>rzadko &nbsp; <i class="sd idle"></i>chodzi na próżno &nbsp; <i class="sd err"></i>awaria</p>
+      <p>Zielone kropki na nitkach pokazują, kto komu przekazuje sprawy. To ilustracja przepływu, a nie zdarzenia na żywo; stan na żywo pokazują kropki przy ikonach i pasek u góry.</p>
+    </div>`;
+}
+
+function nodePanel(n) {
+  const dom = state.data.domains[state.domIdx.get(n.domain)];
+  const st = n.status;
+  const pills = [`<span class="pill"><i class="sd ${st}"></i>${ST[st]}</span>`, `<button class="pill" data-dom="${dom.id}">${esc(dom.name)}</button>`];
+  if (n.agent) pills.push(`<span class="pill">Agent</span>`);
+  if (n.opens) pills.push(`<span class="pill">${n.opens} otwarć na Macu</span>`);
+  const how = (n.how || []).map(([b, s]) => `<li><b>${esc(b)}</b><span>${esc(s)}</span></li>`).join("");
+  const facts = [];
+  if (n.where?.length) facts.push(["Gdzie", esc(n.where.join(", "))]);
+  if (n.when) facts.push(["Kiedy", esc(n.when)]);
+  if (n.engine) facts.push(["Silnik", esc(n.engine)]);
+  if (n.since) facts.push(["Od kiedy", esc(n.since)]);
+  let liveRow = "";
+  if (n.live) {
+    const chk = state.live?.checks?.[n.live];
+    if (chk) {
+      const cls = chk.s === "err" ? "live-err" : chk.s === "ok" ? "live-ok" : "";
+      liveRow = `<dt>Na żywo</dt><dd class="${cls}">${esc(chk.t)}<br><span style="color:var(--fg3)">sprawdzone ${ago(state.live.ts)}</span></dd>`;
+    } else liveRow = `<dt>Na żywo</dt><dd style="color:var(--fg3)">brak odczytu z Maca</dd>`;
+  }
+  const dl = n.deadline ? `<div class="deadline"><b>${new Date(n.deadline.date + "T12:00:00").toLocaleDateString("pl-PL", { day: "numeric", month: "short" })} · ${esc(n.deadline.text)}</b><span>${dueText(daysTo(n.deadline.date))}</span></div>` : "";
+  const chips = (n.links || [])
+    .filter((id) => state.byId.has(id))
+    .map((id) => {
+      const m = state.byId.get(id);
+      return `<button class="chip" data-go="${id}"><span class="ci">${iconHTML(m.icon)}</span>${esc(m.name)}</button>`;
+    })
+    .join("");
+  const backlinks = [...state.rel.get(n.id)]
+    .filter((id) => !(n.links || []).includes(id))
+    .map((id) => {
+      const m = state.byId.get(id);
+      return `<button class="chip" data-go="${id}"><span class="ci">${iconHTML(m.icon)}</span>${esc(m.name)}</button>`;
+    })
+    .join("");
+  return `
+    <div class="p-head"><div class="ic">${iconHTML(n.icon)}</div><div><p class="p-kicker">${esc(dom.name)}</p><h2 class="p-title">${esc(n.name)}</h2>${n.sub ? `<p class="p-sub">${esc(n.sub)}</p>` : ""}</div></div>
+    <div class="pills">${pills.join("")}</div>
+    <div class="lvl"><b>${n.level}<small>%</small></b><span class="cap">${caption(n.level)}</span>
+      <div class="bar2" style="--v:${n.level}"><i></i><s style="left:25%"></s><s style="left:50%"></s><s style="left:75%"></s></div>
+      <div class="ends"><span>robisz Ty</span><span>dzieje się samo</span></div></div>
+    <p class="tag">${esc(n.tag)}</p>
+    ${dl}
+    ${how ? `<div class="sec"><h4>Jak to działa</h4><ol class="flow">${how}</ol></div>` : ""}
+    ${facts.length || liveRow ? `<div class="sec"><h4>Szczegóły</h4><dl class="facts">${facts.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}${liveRow}</dl></div>` : ""}
+    ${n.you?.length ? `<div class="sec"><h4>Zostaje dla Ciebie</h4><ul class="you">${n.you.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>` : ""}
+    ${n.next ? `<div class="sec"><h4>Następny krok</h4><p class="next">${esc(n.next)}</p></div>` : ""}
+    ${chips || backlinks ? `<div class="sec"><h4>Połączone</h4><div class="chips">${chips}${backlinks}</div></div>` : ""}`;
+}
+
+function domPanel(d) {
+  const i = state.domIdx.get(d.id);
+  const v = Math.round(state.domAvg[i]);
+  const list = state.data.nodes
+    .filter((n) => n.domain === d.id)
+    .sort((a, b) => ACTIVE(b) - ACTIVE(a) || b.level - a.level)
+    .map((n) => row(n, { sub: ST[n.status], v: lvlBar(n.level) }))
+    .join("");
+  return `
+    <p class="p-kicker">Dziedzina</p>
+    <h2 class="p-title">${esc(d.name)}</h2>
+    <div class="lvl"><b>${v}<small>%</small></b><span class="cap">${caption(v)}</span>
+      <div class="bar2" style="--v:${v}"><i></i><s style="left:25%"></s><s style="left:50%"></s><s style="left:75%"></s></div>
+      <div class="ends"><span>robisz Ty</span><span>dzieje się samo</span></div></div>
+    <p class="tag">${esc(d.desc)}</p>
+    <div class="sec"><h4>W tej dziedzinie</h4><div class="rows">${list}</div></div>`;
+}
+
+/* Live status */
+async function pollLive() {
+  if (!document.hidden) {
+    try {
+      const r = await fetch(STATUS_URL, { cache: "no-store" });
+      if (r.ok) {
+        const j = await r.json();
+        const plain = await decryptWith(state.key, b64(j.iv), b64(j.ct));
+        state.live = JSON.parse(new TextDecoder().decode(plain));
+        paintDots();
+        liveBadge();
+        if (state.sel) renderPanel(false);
+      }
+    } catch {}
+  }
+  setTimeout(pollLive, document.hidden ? 30000 : 120000);
+}
+
+function liveBadge() {
+  const el = $("#liveBadge");
+  const txt = el.querySelector("span");
+  const L = state.live;
+  el.classList.remove("on", "err");
+  if (!L) {
+    txt.textContent = "brak odczytu z Maca";
+    return;
+  }
+  const errs = Object.values(L.checks || {}).filter((c) => c.s === "err").length;
+  const fresh = Date.now() - L.ts < 25 * 60000;
+  if (errs) el.classList.add("err");
+  else if (fresh) el.classList.add("on");
+  txt.textContent = `${fresh ? "na żywo" : "ostatni odczyt"} · ${ago(L.ts)}${errs ? ` · ${errs} ${errs === 1 ? "problem" : errs < 5 ? "problemy" : "problemów"}` : ""}`;
+}
+
+function clock() {
+  const d = new Date();
+  $("#clockDate").textContent = d.toLocaleDateString("pl-PL", { weekday: "short", day: "numeric", month: "short" });
+  $("#clockTime").textContent = d.toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" });
+  liveBadge();
+  setTimeout(clock, 60000 - d.getSeconds() * 1000 - d.getMilliseconds() + 40);
+}
+
+/* Packets travelling along live threads */
+function schedulePackets() {
+  if (reduced) return;
+  const tick = () => {
+    if (!document.hidden) packet();
+    setTimeout(tick, 1500 + Math.random() * 1700);
+  };
+  setTimeout(tick, 2800);
+}
+
+function packet() {
+  const okEnd = (n) => ["live", "ondemand", "rare"].includes(n.status);
+  let pool = state.links.filter((l) => {
+    const F = state.byId.get(l.from);
+    const T = state.byId.get(l.to);
+    return F.status === "live" && okEnd(T);
+  });
+  if (state.sel) pool = pool.filter((l) => l.a === state.sel || l.b === state.sel);
+  if (!pool.length) return;
+  const l = pool[Math.floor(Math.random() * pool.length)];
+  const fx = $("#fxSvg");
+  const c = svgEl("circle", { class: "pkt", r: Math.max(1.8, state.geo.R * 0.0062) }, fx);
+  const m = svgEl("animateMotion", { dur: "1.9s", fill: "freeze", begin: "indefinite", path: l.d, calcMode: "spline", keyTimes: "0;1", keyPoints: "0;1", keySplines: ".45 0 .25 1" }, c);
+  m.beginElement();
+  setTimeout(() => c.remove(), 2000);
+}
+
+/* Prefs, keys, binding */
+function applyPrefs() {
+  state.theme = localStorage.getItem("brainos.theme") || "grafit";
+  state.iconMode = localStorage.getItem("brainos.icons") || "color";
+  document.body.dataset.theme = state.theme;
+  document.body.dataset.icons = state.iconMode;
+  $("#btnTheme").textContent = "Motyw: " + (state.theme === "grafit" ? "Grafit" : "Kreda");
+  $("#btnIcons").textContent = "Ikony: " + (state.iconMode === "color" ? "Kolor" : "Mono");
+  $('meta[name="theme-color"]').content = state.theme === "grafit" ? "#0b0b0c" : "#f3f2ee";
+}
+function toggleTheme() {
+  localStorage.setItem("brainos.theme", state.theme === "grafit" ? "kreda" : "grafit");
+  applyPrefs();
+}
+function toggleIcons() {
+  localStorage.setItem("brainos.icons", state.iconMode === "color" ? "mono" : "color");
+  applyPrefs();
+  for (const el of document.querySelectorAll(".node")) el.querySelector(".ico").innerHTML = iconHTML(state.byId.get(el.dataset.id).icon);
+  renderPanel(false);
+}
+function toggleFull() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen?.();
+}
+
+function bind() {
+  const nodes = $("#nodes");
+  nodes.addEventListener("pointerover", (e) => {
+    const el = e.target.closest(".node");
+    if (!el || state.hov === el.dataset.id) return;
+    state.hov = el.dataset.id;
+    updateClasses();
+  });
+  nodes.addEventListener("pointerout", (e) => {
+    const el = e.target.closest(".node");
+    if (!el || el.contains(e.relatedTarget)) return;
+    state.hov = null;
+    updateClasses();
+  });
+  document.addEventListener("click", (e) => {
+    const go = e.target.closest("[data-go]");
+    if (go) return select(go.dataset.go);
+    const node = e.target.closest(".node");
+    if (node) return select(state.sel === node.dataset.id ? null : node.dataset.id);
+    const dom = e.target.closest("[data-dom]");
+    if (dom && !dom.classList.contains("wedge")) return selectDom(dom.dataset.dom);
+    const act = e.target.closest("[data-act]");
+    if (act) {
+      const a = act.dataset.act;
+      if (a === "overview") select(null);
+      if (a === "theme") toggleTheme();
+      if (a === "icons") toggleIcons();
+      if (a === "full") toggleFull();
+      if (a === "lock") {
+        localStorage.removeItem("brainos.k");
+        location.reload();
+      }
+      return;
+    }
+    if (e.target.closest("#hub") || (e.target.closest("#stage") && (state.sel || state.dom))) select(null);
+  });
+  for (const sel of ["#side", "#labels"])
+    $(sel).addEventListener("pointerover", (e) => {
+      const el = e.target.closest("[data-dom]");
+      const id = el ? el.dataset.dom : null;
+      if (id !== state.hovDom) {
+        state.hovDom = id;
+        updateClasses();
+      }
+    });
+  for (const sel of ["#side", "#labels"])
+    $(sel).addEventListener("pointerleave", () => {
+      state.hovDom = null;
+      updateClasses();
+    });
+  document.addEventListener("keydown", (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.target.tagName === "INPUT") return;
+    const k = e.key.toLowerCase();
+    if (k === "escape") {
+      document.activeElement?.blur();
+      select(null);
+    }
+    else if (k === "f") toggleFull();
+    else if (k === "t") toggleTheme();
+    else if (k === "m") toggleIcons();
+  });
+  let idleT;
+  document.addEventListener("pointermove", () => {
+    document.body.classList.remove("idle");
+    clearTimeout(idleT);
+    if (document.fullscreenElement) idleT = setTimeout(() => document.body.classList.add("idle"), 3000);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) liveBadge();
+  });
+}
+
+boot();

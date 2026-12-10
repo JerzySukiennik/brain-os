@@ -1,0 +1,6 @@
+Niepotrzebne/
+.env
+.env.*
+.DS_Store
+.wrangler/
+node_modules/
