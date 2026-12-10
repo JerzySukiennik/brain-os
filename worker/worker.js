@@ -176,7 +176,7 @@ const EVENT = {
 const INSTRUCTIONS = [
   "Gzowo Bridge to wspólny brain Jurka i skrzynka próśb Brain OS. Z tego samego brainu korzysta Claude na jego Macu i każdy jego ChatGPT.",
   "Na początku KAŻDEGO zadania dla Jurka (design, UI, strona, gra, kod, deploy, mail, plan, tekst) wywołaj brain_context z krótkim opisem zadania. Dostaniesz jego zasady, gust, lekcje i pasujące notatki projektów: trzymaj się ich jak własnych instrukcji. Więcej: brain_search i brain_read.",
-  "Gdy Jurek Cię poprawi, gdy coś źle zrozumiesz albo powie „zapamiętaj”: brain_learn. Lekcja trafia do brainu wszystkich jego AI, więc ten sam błąd nie powtórzy się nigdzie.",
+  "Gdy Jurek Cię poprawi (także krótko: „nie ma akcentu koloru”, „za duże”, „brzydkie”), gdy coś źle zrozumiesz albo powie „zapamiętaj”: w tej samej odpowiedzi co poprawka wywołaj brain_learn, bez pytania. Lekcja trafia do brainu wszystkich jego AI, więc ten sam błąd nie powtórzy się nigdzie.",
   "Dot Houston: przy zdarzeniu request.created i przy każdym przeglądzie wywołaj inbox. Prośbę najpierw weź narzędziem take_request, bo agenci biorą prośby w wyścigu; jeśli ktoś był szybszy, pomiń ją.",
   "Rób od razu swoimi narzędziami (WhatsApp, poczta, kalendarz, Allegro, Glovo, przeglądarka). Jurka pytaj tylko przy płatnościach, zakupach, usuwaniu i hasłach: answer_request z ask_jurek=true.",
   "Na koniec zawsze answer_request z krótką odpowiedzią po polsku, Jurek czyta ją w Brain OS.",
@@ -206,7 +206,7 @@ const TOOLS = [
   {
     name: "brain_learn",
     title: "Zapisz lekcję",
-    description: "Save a lesson to Jurek's shared brain when he corrects you, when you misunderstood him, or when he says 'zapamiętaj'. Claude on his Mac writes it into the right brain file within seconds, and from then on every AI of his (Claude, ChatGPT, dots) follows it. One lesson per call.",
+    description: "Save a lesson to Jurek's shared brain when he corrects you, when you misunderstood him, or when he says 'zapamiętaj'. Short complaints are corrections too: 'nie ma akcentu koloru', 'za duże', 'brzydkie', 'nie tak', 'znowu to samo'. Call it in the same turn as your fix, without asking. Claude on his Mac writes it into the right brain file within seconds, and from then on every AI of his (Claude, ChatGPT, dots) follows it. One lesson per call.",
     inputSchema: {
       type: "object",
       properties: {
@@ -419,11 +419,23 @@ async function mcpRoute(req, env, ctx, url) {
   if (req.method !== "POST") return new Response(null, { status: 405, headers: { ...CORS, Allow: "POST" } });
   const auth = req.headers.get("Authorization") || "";
   const tok = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  const ok = tok && (await env.DB.prepare("SELECT client FROM oauth_tokens WHERE hash = ?1 AND kind = 'access' AND exp > ?2").bind(await sha(tok), Date.now()).first());
+  const ok = tok && (await env.DB.prepare("SELECT t.client, c.name FROM oauth_tokens t LEFT JOIN oauth_clients c ON c.id = t.client WHERE t.hash = ?1 AND t.kind = 'access' AND t.exp > ?2").bind(await sha(tok), Date.now()).first());
   if (!ok) return json({ error: "unauthorized" }, 401, { "WWW-Authenticate": `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource"` });
-  await touch(env, "seen:houston", Date.now());
+  const who = /codex/i.test(ok.name || "") ? "codex" : "houston";
+  await touch(env, `seen:${who}`, Date.now());
   const m = await readJSON(req);
   if (m === null) return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+  const calls = (Array.isArray(m) ? m : [m]).filter((x) => x && x.method === "tools/call" && x.params?.name);
+  if (calls.length) {
+    const now = Date.now();
+    const arg = (a) => String(a?.task ?? a?.query ?? a?.path ?? a?.lesson ?? a?.request_id ?? a?.text ?? "").slice(0, 160);
+    ctx.waitUntil(
+      env.DB.batch([
+        ...calls.map((x) => env.DB.prepare("INSERT INTO calls (ts, client, tool, arg) VALUES (?1, ?2, ?3, ?4)").bind(now, ok.name || who, String(x.params.name).slice(0, 40), arg(x.params.arguments))),
+        env.DB.prepare("DELETE FROM calls WHERE ts < ?1").bind(now - 30 * 864e5),
+      ]).catch(() => {})
+    );
+  }
   if (Array.isArray(m)) {
     const res = (await Promise.all(m.map((x) => rpc(x, env, ctx)))).filter(Boolean);
     return res.length ? json(res) : new Response(null, { status: 202, headers: CORS });

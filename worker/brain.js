@@ -175,6 +175,10 @@ export async function brainRoute(req, env, url) {
     return r.file ? json(r.file) : json({ error: "no file", like: r.like }, 404);
   }
   if (req.method === "GET" && p === "/b/search") return json({ hits: await search(env, url.searchParams.get("q"), Number(url.searchParams.get("n")) || 12) });
+  if (req.method === "GET" && p === "/b/calls") {
+    const n = Math.min(Number(url.searchParams.get("n")) || 40, 200);
+    return json({ calls: (await env.DB.prepare("SELECT ts, client, tool, arg FROM calls ORDER BY id DESC LIMIT ?1").bind(n).all()).results });
+  }
   return text("not found", 404);
 }
 
