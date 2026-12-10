@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>fun.gzowo.link</string>
+	<key>ProgramArguments</key><array><string>/Users/jerzysukiennik/.local/node-v22.20.0-darwin-x64/bin/node</string><string>/Users/jerzysukiennik/.gzowo-link/app/link.mjs</string></array>
+	<key>WorkingDirectory</key><string>/Users/jerzysukiennik/.gzowo-link/app</string>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key><true/>
+	<key>ThrottleInterval</key><integer>20</integer>
+	<key>Nice</key><integer>5</integer>
+	<key>StandardOutPath</key><string>/Users/jerzysukiennik/.gzowo-link/link.log</string>
+	<key>StandardErrorPath</key><string>/Users/jerzysukiennik/.gzowo-link/link.log</string>
+</dict>
+</plist>

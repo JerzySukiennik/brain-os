@@ -26,6 +26,8 @@ const cal = CONFIG.icloudUser && existsSync(join(HOME, "icloud.keys")) ? openCal
 const waiting = new Map();
 let bridge = null;
 let retry = 2000;
+let dialed = 0;
+let redial = null;
 
 const wa = startWhatsApp({
   home: HOME,
@@ -132,6 +134,7 @@ function ticket() {
 
 function connect() {
   let ws;
+  dialed = Date.now();
   try { ws = new WebSocket(`${API.replace(/^http/, "ws")}/p/ws?k=${ticket()}`); } catch (err) { return again(null); }
   bridge = ws;
   let heard = Date.now();
@@ -153,10 +156,17 @@ function connect() {
     try { m = JSON.parse(e.data); } catch (err) { return; }
     if (m.t !== "call" || !m.id) return;
     try { send({ t: "result", id: m.id, ok: true, data: await call(m.tool, m.input || {}) }); }
-    catch (err) { send({ t: "result", id: m.id, ok: false, error: String(err?.message || err).slice(0, 400) }); }
+    catch (err) { send({ t: "result", id: m.id, ok: false, error: plain(err) }); }
   });
   ws.addEventListener("close", () => { clearInterval(pinger); again(ws); });
   ws.addEventListener("error", () => { try { ws.close(); } catch (err) {} });
+}
+
+function plain(err) {
+  const msg = String(err?.message || err);
+  if (/unable to open database file|authorization denied|operation not permitted/i.test(msg)) return "MacPetite nie ma jeszcze zgody na ten dostęp: Jurek musi dać łącznikowi (node) Pełny dostęp do dysku w Ustawieniach MacPetite.";
+  if (/not allowed to send apple events|-1743|not authorized to send apple events/i.test(msg)) return "MacPetite nie ma jeszcze zgody Automatyzacji (Wiadomości albo Zdjęcia): Jurek musi kliknąć OK w okienku na MacPetite.";
+  return msg.slice(0, 400);
 }
 
 function again(ws) {
@@ -164,8 +174,17 @@ function again(ws) {
   bridge = null;
   const wait = retry;
   retry = Math.min(60000, retry * 2);
-  setTimeout(connect, wait);
+  clearTimeout(redial);
+  redial = setTimeout(connect, wait);
 }
+
+setInterval(() => {
+  if (!bridge || bridge.readyState === WebSocket.OPEN || Date.now() - dialed < 30000) return;
+  const stuck = bridge;
+  log("bridge stuck", stuck.readyState);
+  try { stuck.close(); } catch (err) {}
+  again(stuck);
+}, 15000);
 
 const PAGE = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Gzowo Link, WhatsApp</title><style>
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f5f7;color:#1d1d1f;font:16px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif}
