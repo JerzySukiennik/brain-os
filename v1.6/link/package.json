@@ -1,0 +1,12 @@
+{
+  "name": "gzowo-link",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.5" },
+  "dependencies": {
+    "baileys": "7.2.0",
+    "ical.js": "2.2.1",
+    "qrcode": "1.5.4",
+    "tsdav": "2.5.2"
+  }
+}

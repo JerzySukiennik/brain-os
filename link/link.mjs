@@ -110,8 +110,10 @@ async function call(tool, a) {
   if (tool === "photos.search") {
     const r = photosSearch(a);
     const thumbs = [];
+    const until = Date.now() + 45000;
     for (const p of r.photos.slice(0, Math.min(4, +a.thumbs || 0))) {
-      try { const data = await thumbnail(p.id); if (data) thumbs.push({ id: p.id, data }); } catch (err) {}
+      if (Date.now() > until - 4000) break;
+      try { const data = await thumbnail(p.id, 480, Math.min(20000, until - Date.now())); if (data) thumbs.push({ id: p.id, data }); } catch (err) {}
     }
     return { ...r, thumbs };
   }

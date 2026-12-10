@@ -18,7 +18,7 @@ const tail = (s) => String(s || "").replace(/\D/g, "").slice(-9);
 const openRO = (file) => new DatabaseSync(file, { readOnly: true });
 
 export function run(cmd, args, timeout = 60000) {
-  return new Promise((resolve, reject) => execFile(cmd, args, { timeout, maxBuffer: 8 << 20 }, (err, out, serr) => (err ? reject(new Error(String(serr || err.message).trim().slice(0, 400))) : resolve(String(out).trim()))));
+  return new Promise((resolve, reject) => execFile(cmd, args, { timeout, maxBuffer: 8 << 20 }, (err, out, serr) => (err ? reject(Object.assign(new Error(String(serr || err.message).trim().slice(0, 400)), { timedOut: !!err.killed })) : resolve(String(out).trim()))));
 }
 const osa = (script, args = [], timeout) => run("/usr/bin/osascript", ["-e", script, ...args], timeout);
 
@@ -256,15 +256,54 @@ function derivative(uuid) {
   return full.sort((a, b) => statSync(b).size - statSync(a).size)[0] || "";
 }
 
-export async function thumbnail(uuid, size = 480) {
-  const src = derivative(uuid);
-  if (!src) return null;
+const EXPORT_CURRENT = `on run argv
+tell application "Photos"
+set m to media item id (item 1 of argv)
+export {m} to (POSIX file (item 2 of argv))
+end tell
+end run`;
+
+let photosLine = Promise.resolve();
+
+function photosExport(uuid, dir, originals, wait) {
+  const job = photosLine.then(async () => {
+    try {
+      await osa(originals ? EXPORT : EXPORT_CURRENT, [`${uuid}/L0/001`, dir], wait);
+    } catch (err) {
+      if (err.timedOut) await run("/usr/bin/pkill", ["-x", "Photos"], 5000).catch(() => {});
+      if (!readdirSync(dir).length) throw err;
+    }
+    return readdirSync(dir).map((n) => join(dir, n))[0] || "";
+  });
+  photosLine = job.catch(() => {});
+  return job;
+}
+
+export async function thumbnail(uuid, size = 480, wait = 20000) {
+  if (!/^[0-9A-F-]{36}$/i.test(uuid)) return null;
   mkdirSync(OUTBOX, { recursive: true });
+  const tmp = join(OUTBOX, `thumb-${uuid}`);
   const outFile = join(OUTBOX, `thumb-${uuid}.jpg`);
-  await run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", String(size), src, "--out", outFile]);
-  const data = readFileSync(outFile).toString("base64");
-  rmSync(outFile, { force: true });
-  return data;
+  let src = derivative(uuid);
+  try {
+    if (!src) {
+      rmSync(tmp, { recursive: true, force: true });
+      mkdirSync(tmp, { recursive: true });
+      src = await photosExport(uuid, tmp, false, wait);
+      if (!src) return null;
+      if (/\.(mov|mp4|m4v)$/i.test(src)) {
+        await run("/usr/bin/qlmanage", ["-t", "-s", String(size), "-o", tmp, src], wait);
+        const png = readdirSync(tmp).find((n) => n.endsWith(".png"));
+        if (!png) return null;
+        src = join(tmp, png);
+      }
+    }
+    await run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "70", "-Z", String(size), src, "--out", outFile]);
+    return readFileSync(outFile).toString("base64");
+  } finally {
+    rmSync(outFile, { force: true });
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 const EXPORT = `on run argv
@@ -283,8 +322,7 @@ export async function photoFile(uuid) {
   mkdirSync(dir, { recursive: true });
   let src = "";
   try {
-    await osa(EXPORT, [`${uuid}/L0/001`, dir], 180000);
-    src = readdirSync(dir).map((n) => join(dir, n))[0] || "";
+    src = await photosExport(uuid, dir, true, 150000);
   } catch (err) {
     src = derivative(uuid);
     if (!src) throw new Error(`Nie udało się wyjąć zdjęcia z biblioteki: ${err.message}`);
@@ -303,7 +341,7 @@ export async function checkAccess() {
   probe("messages", () => { const db = openRO(CHAT_DB); db.prepare("SELECT count(*) n FROM chat").get(); db.close(); });
   probe("photos", () => { const db = photosDb(); db.prepare("SELECT count(*) n FROM ZASSET").get(); db.close(); });
   probe("contacts", () => { if (!people().people.length) throw new Error("pusto"); });
-  for (const [name, script] of [["messagesApp", 'tell application "Messages" to get name of 1st account'], ["photosApp", 'tell application "Photos" to get name of 1st album']]) {
+  for (const [name, script] of [["messagesApp", 'tell application "Messages" to get connection status of 1st account whose service type = iMessage'], ["photosApp", 'tell application "Photos" to get name of 1st album']]) {
     try { await osa(script, [], 120000); out[name] = "ok"; } catch (err) { out[name] = String(err?.message || err).slice(0, 80); }
   }
   return out;
