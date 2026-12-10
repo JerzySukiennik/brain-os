@@ -446,10 +446,28 @@ input:focus{border-color:rgba(255,255,255,.34)}button{height:40px;border-radius:
 }
 const attr = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
+const loopback = (u) => {
+  try {
+    const x = new URL(u);
+    return x.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(x.hostname) ? x : null;
+  } catch {
+    return null;
+  }
+};
+const redirectOk = (u) => /^https:\/\/[^\s]+$/.test(u) || !!loopback(u);
+const redirectAllowed = (list, u) => {
+  if (list.includes(u)) return true;
+  const b = loopback(u);
+  return !!b && list.some((r) => {
+    const a = loopback(r);
+    return a && a.hostname === b.hostname && a.pathname === b.pathname;
+  });
+};
+
 async function authParams(env, q) {
   const client = await env.DB.prepare("SELECT * FROM oauth_clients WHERE id = ?1").bind(q.client_id || "").first();
   if (!client) return { error: "Nieznany klient." };
-  if (!JSON.parse(client.redirects).includes(q.redirect_uri)) return { error: "Zły adres powrotu." };
+  if (!redirectAllowed(JSON.parse(client.redirects), q.redirect_uri)) return { error: "Zły adres powrotu." };
   if (q.response_type !== "code") return { error: "Zły typ odpowiedzi." };
   if (!q.code_challenge || q.code_challenge_method !== "S256") return { error: "Brak PKCE." };
   return { client };
@@ -482,7 +500,7 @@ async function oauthRoute(req, env, url) {
     });
   if (p === "/register" && req.method === "POST") {
     const j = await readJSON(req);
-    const redirects = Array.isArray(j?.redirect_uris) ? j.redirect_uris.filter((u) => /^https:\/\/[^\s]+$/.test(u)).slice(0, 5) : [];
+    const redirects = Array.isArray(j?.redirect_uris) ? j.redirect_uris.filter((u) => typeof u === "string" && redirectOk(u)).slice(0, 5) : [];
     if (!redirects.length) return json({ error: "invalid_redirect_uri" }, 400);
     const method = ["none", "client_secret_post", "client_secret_basic"].includes(j.token_endpoint_auth_method) ? j.token_endpoint_auth_method : "client_secret_basic";
     const id = "c_" + rid(12);
