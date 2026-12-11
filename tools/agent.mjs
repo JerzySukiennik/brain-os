@@ -38,6 +38,8 @@ function describeNode(task) {
     return `Dział w pajęczynie: ${d?.name || c.name}. ${d?.desc || ""}\nRzeczy w tym dziale: ${items.join(", ")}.`;
   }
   if (task.node === "brainos") return "Prośba wpisana na ekranie przeglądu, dotyczy całego Brain OS, nie jednej rzeczy.";
+  if (task.node.startsWith("kal:")) return "Zadanie z kalendarza agentów w hali Gzowo Labs: Jurek ustawił je na stałą porę i ta pora właśnie przyszła. Zrób je teraz, bez dopytywania. Twoja odpowiedź pokaże się w hali.";
+  if (task.node.startsWith("rolka:")) return "Rolka z linii filmów w hali Gzowo Labs. Twoje pytanie albo odpowiedź pokaże się Jurkowi w karcie tej rolki, więc pisz krótko jak w czacie.";
   if (task.node === "hala" || task.node.startsWith("hala:")) return "Rozmowa z hali Gzowo Labs (widok 3D w Brain OS). Twoja odpowiedź pokaże się w dymku nad Twoim biurkiem i w Twojej karcie, więc pisz jak w czacie.";
   const n = map.nodes.find((x) => x.id === task.node);
   if (!n) return `Rzecz: ${c.name || task.node}${c.domain ? `, dział ${c.domain}` : ""}.`;
@@ -459,7 +461,13 @@ async function brainTick() {
   }
 }
 
+let schedAt = 0;
+
 async function tick() {
+  if (Date.now() - schedAt > 30000) {
+    schedAt = Date.now();
+    await api("/h/sched/tick", { method: "POST", body: {} }).catch(() => {});
+  }
   if (Date.now() - authAt > (authOk ? 600000 : 60000)) await checkAuth();
   const r = await api(`/t/open?agent=${authOk ? "claude,mac,codex" : "mac,codex"}`);
   if (!r.ok) {

@@ -196,6 +196,11 @@ export class World {
   }
 
   buildStatic() {
+    for (const m of [this.wallBack, this.wallLeft]) {
+      if (!m) continue;
+      this.root.remove(m);
+      m.geometry.dispose();
+    }
     if (this.lampMesh) {
       this.root.remove(this.lampMesh);
       this.lampMesh.geometry.dispose();
@@ -206,14 +211,16 @@ export class World {
     }
     const p = this.pal;
     const k = new Kit();
+    const kb = new Kit();
+    const kw = new Kit();
     k.box(52.4, 0.3, 27.8, 4, -0.3, -0.5, p.floor);
-    k.box(44.4, 7.2, 0.4, 0, 0, -14.2, p.wall);
-    k.box(0.4, 7.2, 27.8, -22.2, 0, -0.5, p.wall);
-    k.box(44.4, 0.22, 0.12, 0, 7.2, -14.04, p.column);
-    k.box(0.12, 0.22, 27.8, -22.04, 7.2, -0.5, p.column);
-    for (let z = -13; z <= 12; z += 2.5) k.box(0.06, 2.6, 2.1, -21.98, 3.7, z + 0.05, p.window);
-    for (const z of [-13.95, 1.05, 6.05, 11.05]) k.box(0.36, 7.2, 0.36, -21.82, 0, z, p.column);
-    for (const x of [-4.4, 3.95, 10.2, 14.6, 21.8]) k.box(0.36, 7.2, 0.36, x, 0, -13.82, p.column);
+    kb.box(44.4, 7.2, 0.4, 0, 0, -14.2, p.wall);
+    kw.box(0.4, 7.2, 27.8, -22.2, 0, -0.5, p.wall);
+    kb.box(44.4, 0.22, 0.12, 0, 7.2, -14.04, p.column);
+    kw.box(0.12, 0.22, 27.8, -22.04, 7.2, -0.5, p.column);
+    for (let z = -13; z <= 12; z += 2.5) kw.box(0.06, 2.6, 2.1, -21.98, 3.7, z + 0.05, p.window);
+    for (const z of [-13.95, 1.05, 6.05, 11.05]) kw.box(0.36, 7.2, 0.36, -21.82, 0, z, p.column);
+    for (const x of [-4.4, 3.95, 10.2, 14.6, 21.8]) kb.box(0.36, 7.2, 0.36, x, 0, -13.82, p.column);
     k.box(0.3, 0.5, 9.9, 22.15, 0, -8.85, p.wallLow);
     k.box(0.3, 0.5, 2.0, 22.15, 0, 0.1, p.wallLow);
     k.box(0.3, 0.5, 8.3, 22.15, 0, 9.15, p.wallLow);
@@ -224,9 +231,12 @@ export class World {
     this.buildMailroom(k);
     this.buildStations(k);
     this.buildDockArea(k);
-    this.buildWallClock(k);
+    this.buildWallClock(kb);
     this.static = k.build(this.mat);
     this.root.add(this.static);
+    this.wallBack = kb.build(this.mat);
+    this.wallLeft = kw.build(this.mat);
+    this.root.add(this.wallBack, this.wallLeft);
     const kl = new Kit();
     this.buildLamps(kl);
     this.lampMesh = kl.build(this.mat);

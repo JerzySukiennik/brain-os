@@ -97,7 +97,7 @@ if (cmd === "houston") {
   if (!STAGES.includes(stage) || (!id && !file)) throw new Error("usage: brainos rolka [ID] pomysl|material|montaz|review|odbior|publikacja [--plik ŚCIEŻKA] [--tytul T] [--projekt P] [--notka N]");
   if (file && !existsSync(file)) throw new Error(`nie ma pliku ${file}`);
   id ||= createHash("sha1").update(file).digest("hex").slice(0, 10);
-  const body = { id, stage, by: "claude", ...(file ? { file } : {}), ...(title ? { title } : file ? { title: basename(file).replace(/\.(mp4|mov)$/i, "") } : {}), ...(project ? { project } : {}), ...(note ? { note } : {}) };
+  const body = { id, stage, ...(file ? { file } : {}), ...(title ? { title } : file ? { title: basename(file).replace(/\.(mp4|mov)$/i, "") } : {}), ...(project ? { project } : {}), ...(note ? { note } : {}) };
   const ff = ["/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg"].find((f) => existsSync(f));
   if (file && ff) {
     const tok = createHmac("sha256", Buffer.from(readFileSync(join(HOME, "key"), "utf8").trim(), "hex")).update("brainos-tasks").digest("hex");

@@ -1,6 +1,6 @@
 // Gzowo Labs hall in the Worker: the live activity stream of Jurek's agents, the Mac snapshot (sessions, calendar, limits, machines, ships), the reel line with Jurek's review, private media in KV and the WebSocket that pushes it all to the 3D hall in Brain OS.
 import { DurableObject } from "cloudflare:workers";
-import { json, text, te, hex, same, authed, readJSON, rid } from "./util.js";
+import { json, text, te, hex, same, authed, readJSON, rid, seal, unseal } from "./util.js";
 import { petiteState } from "./petite.js";
 
 const AGENTS = ["claude", "codex", "houston", "mausbot", "link", "otto", "jurek", "mac", "system"];
@@ -25,7 +25,7 @@ export class Hall extends DurableObject {
     if (url.pathname === "/push") {
       const j = await req.json();
       if (j.snap) await this.ctx.storage.put("snap", { ...j.snap, at: Date.now() });
-      const msg = JSON.stringify({ t: "push", acts: j.acts || [], ...(j.snap ? { snap: { ...j.snap, at: Date.now() } } : {}), ...(j.reel ? { reel: j.reel } : {}) });
+      const msg = JSON.stringify({ t: "push", acts: j.acts || [], ...(j.snap ? { snap: { ...j.snap, at: Date.now() } } : {}), ...(j.reel ? { reel: j.reel } : {}), ...(j.sched ? { sched: j.sched } : {}) });
       for (const ws of this.ctx.getWebSockets()) {
         try {
           ws.send(msg);
@@ -68,11 +68,61 @@ export async function hallEmit(env, acts, extra = {}) {
     if (Math.random() < 0.02) stmts.push(env.DB.prepare("DELETE FROM acts WHERE ts < ?1").bind(now - KEEP));
     await env.DB.batch(stmts);
   }
-  if (list.length || extra.snap || extra.reel) await hall(env).fetch("https://hall/push", { method: "POST", body: JSON.stringify({ acts: list, ...extra }) });
+  if (list.length || extra.snap || extra.reel || extra.sched) await hall(env).fetch("https://hall/push", { method: "POST", body: JSON.stringify({ acts: list, ...extra }) });
   return list.length;
 }
 
 const reelRow = (r) => (r ? { id: r.id, title: r.title, project: r.project, stage: r.stage, updated: r.updated, ...(r.info ? JSON.parse(r.info) : {}) } : null);
+
+const EDITORS = ["claude", "codex"];
+const REPS = ["once", "daily", "weekdays", "weekly"];
+const tzf = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Warsaw", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", hourCycle: "h23" });
+
+function zparts(ts) {
+  const o = {};
+  for (const p of tzf.formatToParts(new Date(ts))) if (p.type !== "literal") o[p.type] = +p.value;
+  return o;
+}
+
+function zts(y, mo, d, h, mi) {
+  const want = Date.UTC(y, mo - 1, d, h, mi);
+  let ts = want;
+  for (let k = 0; k < 3; k++) {
+    const p = zparts(ts);
+    ts += want - Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+  }
+  return ts;
+}
+
+function runs(e, after, n) {
+  const out = [];
+  if (e.rep === "once") {
+    const [y, mo, d] = String(e.day || "").split("-").map(Number);
+    if (y) {
+      const ts = zts(y, mo, d, e.hour, e.minute);
+      if (ts > after) out.push(ts);
+    }
+    return out;
+  }
+  const p = zparts(after);
+  for (let i = 0; i < 40 && out.length < n; i++) {
+    const b = new Date(Date.UTC(p.year, p.month - 1, p.day + i));
+    const wd = b.getUTCDay();
+    if (e.rep === "weekdays" && (wd === 0 || wd === 6)) continue;
+    if (e.rep === "weekly" && wd !== e.wday) continue;
+    const ts = zts(b.getUTCFullYear(), b.getUTCMonth() + 1, b.getUTCDate(), e.hour, e.minute);
+    if (ts > after) out.push(ts);
+  }
+  return out;
+}
+
+async function schedList(env) {
+  const rows = (await env.DB.prepare("SELECT * FROM sched ORDER BY created LIMIT 100").all()).results;
+  const now = Date.now();
+  return Promise.all(rows.map(async (r) => ({ id: r.id, agent: r.agent, text: (await unseal(env, r.body))?.text || "", hour: r.hour, minute: r.minute, rep: r.rep, wday: r.wday, day: r.day, active: !!r.active, next: r.active ? runs(r, now, 8) : [], last: r.last, lastTask: r.last_task })));
+}
+const SKILL = "~/.claude/skills/createanimation/SKILL.md";
+const BOS = "~/.claude/brain/bin/brainos";
 
 async function upsertReel(env, j) {
   const now = Date.now();
@@ -89,7 +139,7 @@ async function upsertReel(env, j) {
     .run();
   const reel = { id, title, project, stage, updated: now, ...info };
   const moved = !cur || cur.stage !== stage;
-  await hallEmit(env, moved ? [{ agent: j.by || "claude", kind: "reel", ref: id, label: `${title}: ${stage}`, project }] : [], { reel });
+  await hallEmit(env, moved ? [{ agent: j.by || info.worker || "claude", kind: "reel", ref: id, label: `${title}: ${stage}`, project }] : [], { reel });
   return reel;
 }
 
@@ -111,13 +161,14 @@ export async function hallRoute(req, env, ctx, url, { newTask }) {
     return json({ k: `${ts}.${await hmac(env.TASK_TOKEN, `hall:${ts}`)}` });
   }
   if (req.method === "GET" && parts[1] === "state") {
-    const [snap, acts, reels, link] = await Promise.all([
+    const [snap, acts, reels, link, sched] = await Promise.all([
       hall(env).fetch("https://hall/snap").then((r) => r.json()),
       env.DB.prepare("SELECT * FROM acts WHERE ts > ?1 ORDER BY id DESC LIMIT 500").bind(now - 6 * 3600e3).all(),
       env.DB.prepare("SELECT * FROM reels ORDER BY updated DESC LIMIT 60").all(),
       petiteState(env),
+      schedList(env),
     ]);
-    return json({ now, snap, acts: acts.results.reverse(), reels: reels.results.map(reelRow), link: { online: !!link.online, hello: link.hello || null } });
+    return json({ now, snap, acts: acts.results.reverse(), reels: reels.results.map(reelRow), sched, link: { online: !!link.online, hello: link.hello || null } });
   }
   if (req.method === "GET" && parts[1] === "acts") {
     const from = Math.max(0, Number(url.searchParams.get("from")) || now - 864e5);
@@ -147,14 +198,15 @@ export async function hallRoute(req, env, ctx, url, { newTask }) {
     }
     if (j.action === "feedback" && String(j.text || "").trim()) {
       const body = String(j.text).trim().slice(0, 1500);
+      const who = EDITORS.includes(j.agent) ? j.agent : cur.worker || "claude";
       const task = await newTask(env, ctx, {
         node: `rolka:${cur.id}`,
-        agents: ["claude"],
+        agents: [who],
         src: "jurek",
-        text: `Poprawka rolki „${cur.title}”${cur.project ? ` (projekt ${cur.project})` : ""}: ${body}\n\nPlik: ${cur.file || "nieznany"}. Użyj skilla createanimation, zrób poprawioną wersję i zgłoś ją komendą: brainos rolka ${cur.id} review --plik <nowy plik>.`,
+        text: `Poprawka rolki „${cur.title}”${cur.project ? ` (projekt ${cur.project})` : ""}: ${body}\n\nPlik: ${cur.file || "nieznany"}. Zrób poprawioną wersję według skilla createanimation (${SKILL}) i zgłoś ją komendą: ${BOS} rolka ${cur.id} review --plik <nowy plik>. Gdyby trzeba było o coś zapytać, odpowiedź zacznij od „PYTANIE:”, Jurek odpowie w karcie rolki.`,
         ctx: { name: cur.title, domain: "Rolki" },
       });
-      const reel = await upsertReel(env, { id: cur.id, stage: "montaz", feedback: body, task, by: "jurek" });
+      const reel = await upsertReel(env, { id: cur.id, stage: "montaz", feedback: body, task, worker: who, by: "jurek" });
       return json({ ok: true, reel, task });
     }
     return text("action", 400);
@@ -164,15 +216,56 @@ export async function hallRoute(req, env, ctx, url, { newTask }) {
     const idea = String(j.text || "").trim().slice(0, 1500);
     if (!idea) return text("text", 400);
     const id = rid(6);
+    const who = EDITORS.includes(j.agent) ? j.agent : "claude";
     const task = await newTask(env, ctx, {
       node: `rolka:${id}`,
-      agents: ["claude"],
+      agents: [who],
       src: "jurek",
-      text: `Nowa rolka z linii filmów w hali Gzowo Labs. Pomysł Jurka: ${idea}\n\nUżyj skilla createanimation. Na każdym etapie zgłaszaj postęp: brainos rolka ${id} material (muzyka i nagrania), brainos rolka ${id} montaz, a gotową wersję do oceny: brainos rolka ${id} review --plik <plik mp4>. Nie publikuj sam, Jurek ocenia rolkę w hali.`,
+      text: `Nowa rolka z linii filmów w hali Gzowo Labs. Pomysł Jurka: ${idea}\n\nZrób ją według skilla createanimation (${SKILL}). Jedyne pytanie skilla, wybór piosenki, zadaj odpowiedzią zaczynającą się od „PYTANIE:” z 5 propozycjami (wykonawca, tytuł, czemu pasuje). Jurek odpowie w karcie rolki, wtedy pobierz wybraną i rób dalej. Postęp zgłaszaj: ${BOS} rolka ${id} material (muzyka i nagrania), ${BOS} rolka ${id} montaz, a gotową wersję do oceny: ${BOS} rolka ${id} review --plik <plik mp4> --tytul "<tytuł>" --projekt <projekt>. Nie publikuj sam, Jurek ocenia rolkę w hali.`,
       ctx: { name: "Nowa rolka", domain: "Rolki" },
     });
-    const reel = await upsertReel(env, { id, title: clip(j.title, 140) || idea.slice(0, 60), stage: "pomysl", idea, task, by: "jurek" });
+    const reel = await upsertReel(env, { id, title: clip(j.title, 140) || idea.slice(0, 60), stage: "pomysl", idea, task, worker: who, by: "jurek" });
     return json({ ok: true, reel, task });
+  }
+  if (parts[1] === "sched") {
+    if (req.method === "GET" && !parts[2]) return json({ sched: await schedList(env) });
+    if (req.method === "POST" && parts[2] === "tick") {
+      const due = (await env.DB.prepare("SELECT * FROM sched WHERE active = 1 AND next IS NOT NULL AND next <= ?1 LIMIT 10").bind(now).all()).results;
+      const fired = [];
+      for (const r of due) {
+        const nx = r.rep === "once" ? null : (runs(r, now, 1)[0] ?? null);
+        const upd = await env.DB.prepare("UPDATE sched SET next = ?1, active = ?2, last = ?3, updated = ?3 WHERE id = ?4 AND next = ?5").bind(nx, nx ? 1 : 0, now, r.id, r.next).run();
+        if (!upd.meta?.changes) continue;
+        const b = (await unseal(env, r.body)) || {};
+        const task = await newTask(env, ctx, { node: `kal:${r.id}`, agents: [r.agent], src: "jurek", text: b.text || "", ctx: { name: "Kalendarz agentów", domain: "Hala" } });
+        await env.DB.prepare("UPDATE sched SET last_task = ?1 WHERE id = ?2").bind(task, r.id).run();
+        fired.push({ agent: r.agent, kind: "cal", label: `Z kalendarza: ${String(b.text || "").slice(0, 60)}` });
+      }
+      if (fired.length) await hallEmit(env, fired, { sched: await schedList(env) });
+      return json({ ok: true, fired: fired.length });
+    }
+    if (req.method === "POST" && parts[2] && parts[3] === "delete") {
+      await env.DB.prepare("DELETE FROM sched WHERE id = ?1").bind(parts[2]).run();
+      const sched = await schedList(env);
+      await hallEmit(env, [], { sched });
+      return json({ ok: true, sched });
+    }
+    if (req.method === "POST" && !parts[2]) {
+      const j = (await readJSON(req)) || {};
+      const body = String(j.text || "").trim().slice(0, 1500);
+      const e = { agent: EDITORS.includes(j.agent) ? j.agent : null, hour: Number(j.hour), minute: Number(j.minute), rep: REPS.includes(j.rep) ? j.rep : null, wday: j.rep === "weekly" ? Number(j.wday) : null, day: j.rep === "once" ? String(j.day || "") : null };
+      if (!body || !e.agent || !e.rep || !Number.isInteger(e.hour) || e.hour < 0 || e.hour > 23 || !Number.isInteger(e.minute) || e.minute < 0 || e.minute > 59 || (e.rep === "weekly" && !(e.wday >= 0 && e.wday <= 6)) || (e.rep === "once" && !/^\d{4}-\d{2}-\d{2}$/.test(e.day))) return text("shape", 400);
+      const nx = runs(e, now, 1)[0] ?? null;
+      if (!nx) return text("past", 400);
+      const id = /^[a-f0-9]{8,16}$/.test(j.id || "") ? j.id : rid(6);
+      await env.DB.prepare("INSERT INTO sched (id, agent, body, hour, minute, rep, wday, day, next, active, created, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?10) ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, body = excluded.body, hour = excluded.hour, minute = excluded.minute, rep = excluded.rep, wday = excluded.wday, day = excluded.day, next = excluded.next, active = 1, updated = excluded.updated")
+        .bind(id, e.agent, await seal(env, { text: body }), e.hour, e.minute, e.rep, e.wday, e.day, nx, now)
+        .run();
+      const sched = await schedList(env);
+      await hallEmit(env, [{ agent: e.agent, kind: "cal", label: `Nowe w kalendarzu: ${body.slice(0, 60)}` }], { sched });
+      return json({ ok: true, id, sched });
+    }
+    return text("sched", 400);
   }
   if (req.method === "POST" && parts[1] === "cal" && parts[2] === "move") {
     const j = (await readJSON(req)) || {};

@@ -10,6 +10,7 @@ export class HallData {
     this.snap = {};
     this.acts = [];
     this.reels = new Map();
+    this.sched = [];
     this.link = { online: false };
     this.skew = 0;
     this.fn = { act: [], snap: [], reel: [], load: [], conn: [] };
@@ -55,6 +56,7 @@ export class HallData {
     this.snap = j.snap || {};
     this.acts = j.acts || [];
     this.reels = new Map((j.reels || []).map((r) => [r.id, r]));
+    this.sched = j.sched || [];
     this.link = j.link || { online: false };
     this.emit("load");
   }
@@ -97,6 +99,10 @@ export class HallData {
         if (m.reel) {
           this.reels.set(m.reel.id, m.reel);
           this.emit("reel", m.reel);
+        }
+        if (m.sched) {
+          this.sched = m.sched;
+          this.emit("snap", this.snap);
         }
         for (const a of m.acts || []) {
           this.acts.push(a);

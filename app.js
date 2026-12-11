@@ -1361,7 +1361,7 @@ async function mountHall() {
       online: () => state.online,
       tasks: () => [...state.tasks.values()],
       createTask: newTaskFor,
-      reply: replyTask,
+      reply: replyTask, cancel: cancelTask,
       syncTasks,
       loadBrainList,
       loadLessons,

@@ -42,6 +42,21 @@
 .h-btn.pri { background: var(--fg); color: var(--bg); border-color: var(--fg); }
 .h-btn.pri:hover { opacity: .9; }
 .h-btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.h-form { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.h-in { height: 28px; padding: 0 8px; border-radius: 9px; border: 1px solid var(--line2); background: transparent; color: var(--fg); font: inherit; font-size: 12px; color-scheme: dark; }
+body[data-theme="kreda"] .h-in { color-scheme: light; }
+.h-in:focus { outline: none; border-color: var(--line3); }
+.h-calrow { cursor: pointer; border-radius: 8px; transition: background .15s; }
+.h-calrow:hover, .h-calrow.on { background: var(--line); }
+.h-callast { margin: 2px 0 8px; font-size: 12px; color: var(--fg2); }
+.h-calm { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.h-link { font-size: 11.5px; color: var(--fg3); }
+.h-link:hover { color: var(--fg); text-decoration: underline; }
+.h-calchg { margin: 4px 0 10px; }
+.h-err { color: var(--err); }
+.h-pick { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--fg3); }
+.h-pick span { margin-right: 4px; }
+.h-pick .h-btn { height: 26px; padding: 0 10px; }
 .h-num { font-size: 22px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .h-num small { font-size: 12px; font-weight: 400; color: var(--fg3); margin-left: 4px; }
 .h-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }

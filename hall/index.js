@@ -74,7 +74,7 @@ class Hall {
     this.fadeEl = fade;
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(FOV, 1, 1, 400);
-    this.cam = { tx: 3, tz: -0.5, dist: 70, ttx: 3, ttz: -0.5, tdist: 70, fit: 70 };
+    this.cam = { tx: 3, tz: -0.5, dist: 70, ttx: 3, ttz: -0.5, tdist: 70, fit: 70, az: AZ, taz: AZ, pol: POLAR, tpol: POLAR };
     this.setupLights();
     this.world = new World(this.scene, this.theme);
     this.grid = new Grid(this.world.obstacles);
@@ -359,8 +359,26 @@ class Hall {
       reels: () => [...self.data.reels.values()].sort((a, b) => b.updated - a.updated),
       reel: (id) => self.data.reels.get(id),
       mediaUrl: (name) => self.mediaUrl(name),
-      reelReview: (id, action, text) => self.data.post(`/h/reel/${id}/review`, { action, text }).then((j) => (j.reel && self.onReel(j.reel), self.ctx.syncTasks?.())),
-      newIdea: (text) => self.data.post("/h/idea", { text }).then((j) => (j.reel && self.onReel(j.reel), self.ctx.syncTasks?.())),
+      reelReview: (id, action, text, agent) => self.data.post(`/h/reel/${id}/review`, { action, text, agent }).then((j) => (j.reel && self.onReel(j.reel), self.ctx.syncTasks?.())),
+      handTo: async (id, who) => {
+        const t = self.ctx.tasks().find((x) => x.id === id);
+        if (!t || t.status !== "new") return;
+        await self.ctx.cancel(id);
+        await self.ctx.createTask(t.node, [who], t.data?.text || "", t.data?.ctx || {});
+        self.audio.ui("send");
+      },
+      replyTask: (id, text) => self.ctx.reply(id, text).then(() => self.ctx.syncTasks?.()),
+      newIdea: (text, agent) => self.data.post("/h/idea", { text, agent }).then((j) => (j.reel && self.onReel(j.reel), self.ctx.syncTasks?.())),
+      calItems: () => self.calItems(),
+      schedSave: (e) => self.data.post("/h/sched", e).then((j) => {
+        if (j.sched) self.data.sched = j.sched;
+        self.onSnap();
+      }),
+      schedDelete: (id) => self.data.post(`/h/sched/${id}/delete`, {}).then((j) => {
+        if (j.sched) self.data.sched = j.sched;
+        self.onSnap();
+      }),
+      calChange: (item, text, who, how) => self.ctx.createTask("hala:kalendarz", [who], `Zmiana w kalendarzu agentów. Automat „${item.title}” (${how}; ${item.kind === "launchd" ? `LaunchAgent ${item.id}, plik ~/Library/LaunchAgents/${item.id}.plist` : item.kind === "cron" ? `zadanie zaplanowane w apce Claude, ${item.id}` : item.id}). Jurek chce: ${text}`, { name: "Kalendarz agentów", domain: "Hala Gzowo Labs" }).then(() => self.audio.ui("send")),
       calMove: (item, h, m) => self.data.post("/h/cal/move", { id: item.id, title: item.title, hour: h, minute: m }).then(() => self.ctx.syncTasks?.()),
       projects: () => self.projects(),
       home: () => self.home(),
@@ -567,51 +585,25 @@ class Hall {
     const cx = 3.3;
     const cz = -0.6;
     const fit = this.fitDist(aspect, cx, cz, all, 0.9);
-    const zone = [];
-    const xs = aspect < 1 ? [-11.6, 8] : [-13.5, 9.5];
-    for (const x of xs) zone.push(new THREE.Vector3(x, 5.2, -14.2), new THREE.Vector3(x, 0, -14.2), new THREE.Vector3(x, 0, aspect < 1 ? 4.5 : 0.5));
-    const sx = (xs[0] + xs[1]) / 2;
-    let sz = -5.6;
-    let start = Math.min(fit * 0.62, this.fitDist(aspect, sx, sz, zone, 0.86));
-    if (aspect < 1) {
-      const cam = this.camera.clone();
-      cam.aspect = aspect;
-      cam.updateProjectionMatrix();
-      const mid = (z) => {
-        this.placeCam(cam, sx, z, start);
-        cam.updateMatrixWorld();
-        const ys = zone.map((p) => p.clone().project(cam).y);
-        return (Math.max(...ys) + Math.min(...ys)) / 2;
-      };
-      let a = -14;
-      let b = 4;
-      const sa = Math.sign(mid(a));
-      for (let k = 0; k < 20; k++) {
-        const m = (a + b) / 2;
-        if (Math.sign(mid(m)) === sa) a = m;
-        else b = m;
-      }
-      sz = (a + b) / 2;
-      start = Math.min(start, this.fitDist(aspect, sx, sz, zone, 0.86));
-    }
     const first = !this.cam.fitted;
     this.cam.fitted = true;
     this.cam.fit = fit;
     this.cam.homeX = cx;
     this.cam.homeZ = cz;
-    if (first) Object.assign(this.cam, { tx: sx, tz: sz, ttx: sx, ttz: sz, dist: start * 1.22, tdist: start });
-    else this.cam.tdist = Math.min(this.cam.tdist, fit * 1.25);
+    const pol = this.polar || POLAR;
+    if (first) Object.assign(this.cam, { tx: cx, tz: cz, ttx: cx, ttz: cz, dist: fit * 1.12, tdist: fit, az: AZ, taz: AZ, pol, tpol: pol });
+    else this.cam.tdist = Math.min(this.cam.tdist, fit * 1.3);
   }
 
-  placeCam(cam, tx, tz, dist) {
-    const polar = this.polar || POLAR;
-    const sp = Math.sin(polar);
-    cam.position.set(tx + dist * sp * Math.sin(AZ), dist * Math.cos(polar), tz + dist * sp * Math.cos(AZ));
+  placeCam(cam, tx, tz, dist, az = AZ, pol = this.polar || POLAR) {
+    const sp = Math.sin(pol);
+    cam.position.set(tx + dist * sp * Math.sin(az), dist * Math.cos(pol), tz + dist * sp * Math.cos(az));
     cam.lookAt(tx, 0, tz);
   }
 
   home() {
-    Object.assign(this.cam, { ttx: this.cam.homeX, ttz: this.cam.homeZ, tdist: this.cam.fit });
+    const turns = Math.round((this.cam.taz - AZ) / (2 * Math.PI));
+    Object.assign(this.cam, { ttx: this.cam.homeX, ttz: this.cam.homeZ, tdist: this.cam.fit, taz: AZ + turns * 2 * Math.PI, tpol: this.polar || POLAR });
     this.ui.close();
   }
 
@@ -638,7 +630,8 @@ class Hall {
       cv.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (pointers.size === 1) {
-        downAt = { x: e.clientX, y: e.clientY, g: groundAt(e.clientX, e.clientY), tx: this.cam.ttx, tz: this.cam.ttz };
+        const pan = e.button === 1 || e.button === 2 || e.shiftKey || e.metaKey || e.ctrlKey;
+        downAt = { x: e.clientX, y: e.clientY, g: groundAt(e.clientX, e.clientY), tx: this.cam.ttx, tz: this.cam.ttz, az: this.cam.taz, pol: this.cam.tpol, pan };
         moved = 0;
       } else if (pointers.size === 2) {
         const [a, b] = [...pointers.values()];
@@ -655,16 +648,22 @@ class Hall {
       if (pinch && pointers.size === 2) {
         const [a, b] = [...pointers.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y);
-        this.cam.tdist = Math.max(9, Math.min(this.cam.fit * 1.25, (pinch.dist * pinch.d) / Math.max(20, d)));
+        this.cam.tdist = Math.max(9, Math.min(this.cam.fit * 1.3, (pinch.dist * pinch.d) / Math.max(20, d)));
         return;
       }
       if (!downAt) return;
       moved = Math.max(moved, Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y));
       if (moved < 4) return;
       this.el.classList.add("grab");
+      if (!downAt.pan) {
+        const h = cv.clientHeight || 600;
+        this.cam.taz = downAt.az - ((e.clientX - downAt.x) / h) * 4.4;
+        this.cam.tpol = Math.max(0.3, Math.min(1.25, downAt.pol - ((e.clientY - downAt.y) / h) * 2.4));
+        return;
+      }
       const saved = [this.cam.tx, this.cam.tz];
       [this.cam.tx, this.cam.tz] = [downAt.tx, downAt.tz];
-      this.placeCam(this.camera, this.cam.tx, this.cam.tz, this.cam.dist);
+      this.placeCam(this.camera, this.cam.tx, this.cam.tz, this.cam.dist, this.cam.az, this.cam.pol);
       this.camera.updateMatrixWorld();
       const g = groundAt(e.clientX, e.clientY);
       [this.cam.tx, this.cam.tz] = saved;
@@ -682,6 +681,7 @@ class Hall {
     };
     cv.addEventListener("pointerup", up);
     cv.addEventListener("pointercancel", up);
+    cv.addEventListener("contextmenu", (e) => e.preventDefault());
     cv.addEventListener("pointerleave", () => {
       this.hoverAt = null;
       this.ui.showTip(null);
@@ -692,7 +692,7 @@ class Hall {
       (e) => {
         e.preventDefault();
         const f = Math.exp((e.ctrlKey ? e.deltaY * 3 : e.deltaY) * 0.0012);
-        const nd = Math.max(9, Math.min(this.cam.fit * 1.25, this.cam.tdist * f));
+        const nd = Math.max(9, Math.min(this.cam.fit * 1.3, this.cam.tdist * f));
         const g = groundAt(e.clientX, e.clientY);
         const k = 1 - nd / this.cam.tdist;
         this.cam.ttx = this.clampX(this.cam.ttx + (g.x - this.cam.ttx) * k);
@@ -1319,7 +1319,7 @@ class Hall {
   }
 
   paintBoards(force) {
-    const sig = JSON.stringify([this.theme, this.data.snap.calendar, (this.data.snap.ships || []).slice(0, 8), this.data.snap.limits, [...this.data.reels.values()].map((r) => [r.id, r.stage, !!this.reelCards.get(r.id)?.img]), this.shipped(6).map((s) => s.ts), new Date().getHours(), new Date().getDate()]);
+    const sig = JSON.stringify([this.theme, this.data.snap.calendar, this.data.sched, (this.data.snap.ships || []).slice(0, 8), this.data.snap.limits, [...this.data.reels.values()].map((r) => [r.id, r.stage, !!this.reelCards.get(r.id)?.img]), this.shipped(6).map((s) => s.ts), new Date().getHours(), new Date().getDate()]);
     if (!force && sig === this.boardSig) return;
     this.boardSig = sig;
     this.paintCalendar();
@@ -1352,10 +1352,18 @@ class Hall {
     return { p, ctx, canvas, u };
   }
 
+  calItems() {
+    const own = (this.data.sched || []).map((e) => {
+      const t = e.lastTask ? this.ctx.tasks().find((x) => x.id === e.lastTask) : null;
+      return { id: `plan:${e.id}`, plan: e, title: e.text, agent: e.agent, kind: "plan", next: e.next || [], lastRun: e.last || null, exit: t?.status === "failed" ? 1 : null, task: t || null };
+    });
+    return [...(this.data.snap.calendar || []), ...own];
+  }
+
   paintCalendar() {
     const B = this.world.cal;
     const { p, ctx, canvas, u } = this.boardBase(B, "Kalendarz agentów", "robot sprawdza, czy poszło");
-    const items = this.data.snap.calendar || [];
+    const items = this.calItems();
     const W = canvas.width;
     const H = canvas.height;
     const left = 4 * u;
@@ -1641,7 +1649,7 @@ class Hall {
   loop(tms) {
     this.raf = requestAnimationFrame(this.loop);
     if (!this.alive || !this.visible || document.hidden) return;
-    const busyMotion = this.allBots().some((b) => b.job && b.job.type === "walk") || Math.abs(this.cam.dist - this.cam.tdist) > 0.05 || Math.abs(this.cam.tx - this.cam.ttx) > 0.01 || Math.abs(this.cam.tz - this.cam.ttz) > 0.01 || this.movingItems;
+    const busyMotion = this.allBots().some((b) => b.job && b.job.type === "walk") || Math.abs(this.cam.dist - this.cam.tdist) > 0.05 || Math.abs(this.cam.tx - this.cam.ttx) > 0.01 || Math.abs(this.cam.tz - this.cam.ttz) > 0.01 || Math.abs(this.cam.az - this.cam.taz) > 0.001 || Math.abs(this.cam.pol - this.cam.tpol) > 0.001 || this.movingItems;
     const minGap = busyMotion ? 0 : 1000 / 30 - 2;
     if (tms - this.lastFrame < minGap) return;
     this.lastFrame = tms;
@@ -1653,7 +1661,15 @@ class Hall {
     c.tx += (c.ttx - c.tx) * k;
     c.tz += (c.ttz - c.tz) * k;
     c.dist += (c.tdist - c.dist) * k;
-    this.placeCam(this.camera, c.tx, c.tz, c.dist);
+    const ka = 1 - Math.exp(-dt * 14);
+    c.az += (c.taz - c.az) * ka;
+    c.pol += (c.tpol - c.pol) * ka;
+    this.placeCam(this.camera, c.tx, c.tz, c.dist, c.az, c.pol);
+    if (this.world.wallBack) {
+      const cp = this.camera.position;
+      this.world.wallBack.visible = cp.z > -13.4;
+      this.world.wallLeft.visible = cp.x > -21.4;
+    }
     for (const b of this.allBots()) if (b.root.visible || b.popT < 1) b.update(dt, t);
     this.animateItems(dt, t);
     this.animateWorld(dt, t);

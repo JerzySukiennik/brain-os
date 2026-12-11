@@ -54,6 +54,14 @@ export function schedText(c) {
     const s = c.every;
     return s % 3600 === 0 ? `co ${s / 3600 === 1 ? "godzinę" : s / 3600 + " h"}` : s % 60 === 0 ? `co ${s / 60} min` : `co ${s} s`;
   }
+  if (c.kind === "plan") {
+    const e = c.plan;
+    const t = `${e.hour}:${pad(e.minute)}`;
+    if (e.rep === "once") return `raz, ${String(e.day || "").split("-").reverse().slice(0, 2).join(".")} o ${t}`;
+    if (e.rep === "weekdays") return `w dni robocze o ${t}`;
+    if (e.rep === "weekly") return `w ${DAYS[e.wday % 7]} o ${t}`;
+    return `codziennie o ${t}`;
+  }
   if (c.kind === "cron") {
     const [mi, ho, dm, mo, dw] = String(c.cron).split(/\s+/);
     const t = /^\d+$/.test(ho) && /^\d+$/.test(mi) ? `${ho}:${pad(mi)}` : c.cron;
@@ -97,6 +105,7 @@ export class HallUI {
     this.layer.addEventListener("input", (e) => {
       const t = e.target;
       if (t.dataset.draft) this.drafts[t.dataset.draft] = t.value;
+      if (t.dataset.draft === "cal:rep") this.force();
       if (t.tagName === "TEXTAREA") {
         t.style.height = "auto";
         t.style.height = Math.min(120, t.scrollHeight) + "px";
@@ -238,11 +247,17 @@ export class HallUI {
     if (this.card) this.render(false);
   }
 
+  force() {
+    if (!this.card) return;
+    this.card.sig = "";
+    this.render(false);
+  }
+
   render(first) {
     const c = this.card;
     const b = this.build(c.kind, c.id, c.extra);
     if (!b) return this.close(true);
-    const sig = JSON.stringify([b.head, b.body, b.chat ? b.chat.msgs : null, b.chat?.disabled, b.chat?.note]);
+    const sig = JSON.stringify([b.head, b.body.replace(/(<textarea\b[^>]*>)[\s\S]*?(<\/textarea>)/g, "$1$2").replace(/ (value="[^"]*"|selected)/g, ""), b.chat ? b.chat.msgs : null, b.chat?.disabled, b.chat?.note]);
     if (!first && sig === c.sig) return;
     c.sig = sig;
     const esc = this.esc;
@@ -258,7 +273,20 @@ export class HallUI {
     c.el.querySelector(".h-head").innerHTML = `<i class="h-dot${b.square ? " sq" : ""}" style="--c:${b.color || "var(--fg3)"}${b.ring ? ";box-shadow:inset 0 0 0 2px #f2f2f2" : ""}"></i><div class="h-title"><b>${esc(b.title)}</b><span>${esc(b.sub || "")}</span></div><button class="h-x" data-h="close" aria-label="Zamknij">${X_SVG}</button>`;
     const body = c.el.querySelector(".h-body");
     const keep = body.scrollTop;
+    const act = document.activeElement;
+    const live = act && act !== body && body.contains(act) && act.dataset?.draft ? act : null;
+    const sel = live && typeof live.selectionStart === "number" ? [live.selectionStart, live.selectionEnd] : null;
     body.innerHTML = b.body;
+    if (live) {
+      const fresh = [...body.querySelectorAll("[data-draft]")].find((n) => n.dataset.draft === live.dataset.draft);
+      if (fresh) {
+        const want = this.drafts[live.dataset.draft] !== undefined ? this.drafts[live.dataset.draft] : fresh.value;
+        fresh.replaceWith(live);
+        if (live.value !== want) live.value = want;
+        live.focus({ preventScroll: true });
+        if (sel) live.setSelectionRange(sel[0], sel[1]);
+      }
+    }
     body.scrollTop = keep;
     if (b.chat) {
       const box = c.el.querySelector(".h-msgs");
@@ -343,6 +371,28 @@ export class HallUI {
     if (h === "approve") return this.reelAct(t.dataset.id, "approve");
     if (h === "feedback") return this.reelAct(t.dataset.id, "feedback");
     if (h === "idea") return this.idea();
+    if (h === "answer") return this.answer(t.dataset.id);
+    if (h === "pickwho") {
+      this.drafts[t.dataset.key] = t.dataset.id;
+      return this.force();
+    }
+    if (h === "caledit") return this.calEditOpen(t.dataset.id);
+    if (h === "calsave") return this.calSave();
+    if (h === "calcancel") return this.calReset();
+    if (h === "caldel") return this.ctx.schedDelete(t.dataset.id).then(() => this.calReset(), () => {});
+    if (h === "calchg") {
+      this.calChg = this.calChg === t.dataset.id ? null : t.dataset.id;
+      return this.force();
+    }
+    if (h === "calchgsend") return this.calChgSend(t.dataset.id);
+    if (h === "handto") return this.ctx.handTo(t.dataset.id, t.dataset.who).then(() => this.close(), () => {});
+    if (h === "editor") {
+      this.editor = t.dataset.id;
+      try {
+        localStorage.setItem("hall.editor", this.editor);
+      } catch {}
+      return this.render(false);
+    }
     if (h === "who") {
       t.classList.toggle("on");
       return;
@@ -362,6 +412,9 @@ export class HallUI {
       if (r === "send") this.send();
       if (r === "idea") this.idea();
       if (r === "feedback") this.reelAct(e.target.dataset.id, "feedback");
+      if (r === "answer") this.answer(e.target.dataset.id);
+      if (r === "calsave") this.calSave();
+      if (r === "calchg") this.calChgSend(e.target.dataset.id);
       if (r === "request") this.request();
     }
     if (e.key === "Escape") {
@@ -394,8 +447,101 @@ export class HallUI {
       ta.value = "";
       this.drafts[ta.dataset.draft] = "";
     }
-    await this.ctx.reelReview(id, action, text).catch(() => {});
+    await this.ctx.reelReview(id, action, text, this.editorOf()).catch(() => {});
     this.render(false);
+  }
+
+  async answer(id) {
+    const ta = this.card?.el.querySelector('textarea[data-enter="answer"]');
+    const text = ta?.value.trim();
+    if (!text) return ta?.focus();
+    ta.value = "";
+    this.drafts[ta.dataset.draft] = "";
+    try {
+      await this.ctx.replyTask(id, text);
+      this.ctx.sound?.("send");
+    } catch {
+      ta.value = text;
+    }
+    this.render(false);
+  }
+
+  whoOf(key) {
+    const w = this.drafts[key];
+    return ["claude", "codex"].includes(w) ? w : this.ctx.online().claude ? "claude" : "codex";
+  }
+
+  whoPick(key) {
+    const who = this.whoOf(key);
+    const off = !this.ctx.online()[who];
+    return `<div class="h-pick"><span>Kto</span>${["claude", "codex"].map((id) => `<button class="h-btn${id === who ? " pri" : ""}" data-h="pickwho" data-key="${key}" data-id="${id}">${AG[id].name}</button>`).join("")}</div>${off ? `<div class="h-note">${AG[who].name} na Macu teraz nie odpowiada. Poczeka, aż wróci.</div>` : ""}`;
+  }
+
+  calEditOpen(id) {
+    if (this.calEdit === id) return this.calReset();
+    const c = this.ctx.calItems().find((x) => x.plan?.id === id);
+    if (!c) return;
+    const e = c.plan;
+    this.calEdit = id;
+    this.calErr = "";
+    Object.assign(this.drafts, { "cal:text": e.text, "cal:time": `${pad(e.hour)}:${pad(e.minute)}`, "cal:rep": e.rep, "cal:wday": String(e.wday ?? 1), "cal:day": e.day || "", "cal:who": e.agent });
+    this.calFocus = true;
+    this.force();
+  }
+
+  calReset() {
+    this.calEdit = null;
+    this.calErr = "";
+    for (const k of ["text", "time", "rep", "wday", "day"]) delete this.drafts[`cal:${k}`];
+    this.force();
+  }
+
+  async calSave() {
+    const d = (k) => this.drafts[`cal:${k}`];
+    const text = String(d("text") || "").trim();
+    if (!text) {
+      this.calErr = "Wpisz, co agent ma zrobić.";
+      return this.force();
+    }
+    const [h, m] = String(d("time") || "08:00").split(":").map(Number);
+    const now = new Date();
+    try {
+      await this.ctx.schedSave({ id: this.calEdit || undefined, text, agent: this.whoOf("cal:who"), hour: h, minute: m, rep: d("rep") || "daily", wday: Number(d("wday") ?? 1), day: d("day") || `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}` });
+      this.ctx.sound?.("ok");
+      this.calReset();
+    } catch (e) {
+      this.calErr = e.message === "400" ? "Ta pora już minęła albo data jest zła." : "Nie udało się zapisać, spróbuj jeszcze raz.";
+      this.force();
+    }
+  }
+
+  async calChgSend(id) {
+    const item = this.ctx.calItems().find((c) => c.id === id);
+    const k = `chg:${id}`;
+    const text = String(this.drafts[k] || "").trim();
+    if (!item || !text) return;
+    try {
+      await this.ctx.calChange(item, text, this.whoOf("chg:who"), schedText(item));
+      delete this.drafts[k];
+      this.calChg = null;
+    } catch {}
+    this.force();
+  }
+
+  editorOf() {
+    if (!this.editor) {
+      try {
+        this.editor = localStorage.getItem("hall.editor");
+      } catch {}
+    }
+    if (!["claude", "codex"].includes(this.editor)) this.editor = this.ctx.online().claude ? "claude" : "codex";
+    return this.editor;
+  }
+
+  editorPick(label) {
+    const who = this.editorOf();
+    const off = !this.ctx.online()[who];
+    return `<div class="h-pick"><span>${label}</span>${["claude", "codex"].map((id) => `<button class="h-btn${id === who ? " pri" : ""}" data-h="editor" data-id="${id}">${AG[id].name}</button>`).join("")}</div>${off ? `<div class="h-note">${AG[who].name} na Macu teraz nie odpowiada. Rolka poczeka, aż wróci.</div>` : ""}`;
   }
 
   async idea() {
@@ -404,7 +550,7 @@ export class HallUI {
     if (!text) return ta?.focus();
     ta.value = "";
     this.drafts[ta.dataset.draft] = "";
-    await this.ctx.newIdea(text).catch(() => {});
+    await this.ctx.newIdea(text, this.editorOf()).catch(() => {});
     this.render(false);
   }
 
@@ -495,10 +641,26 @@ export class HallUI {
     const C = this.ctx;
     const esc = this.esc;
     const now = C.now();
-    const items = [...(C.data.snap.calendar || [])].sort((a, b) => (a.next?.[0] || 9e15) - (b.next?.[0] || 9e15));
-    const rows = items.map((c, i) => {
-      const bad = c.exit != null && c.exit !== 0;
-      const status = bad ? `<span class="h-pill err">błąd (kod ${c.exit})</span>` : c.lastRun ? `<span class="h-pill on">${esc(ago(c.lastRun, now))}</span>` : '<span class="h-pill">jeszcze nie</span>';
+    const items = C.calItems().sort((a, b) => (a.next?.[0] || 9e15) - (b.next?.[0] || 9e15));
+    const mac = items.filter((c) => c.kind !== "plan");
+    const own = items.filter((c) => c.kind === "plan");
+    const pill = (c) => {
+      if (c.kind === "plan") {
+        const st = c.task?.status;
+        if (st === "failed") return '<span class="h-pill err">nie wyszło</span>';
+        if (st === "needs") return '<span class="h-pill">pyta</span>';
+        if (["new", "taken", "followup"].includes(st)) return '<span class="h-pill on">w toku</span>';
+      }
+      if (c.exit != null && c.exit !== 0) return `<span class="h-pill err">błąd (kod ${c.exit})</span>`;
+      return c.lastRun ? `<span class="h-pill on">${esc(ago(c.lastRun, now))}</span>` : '<span class="h-pill">jeszcze nie</span>';
+    };
+    const ownRows = own.map((c) => {
+      const e = c.plan;
+      const nx = c.next?.[0] ? ` · następnie ${when(c.next[0], now)}` : "";
+      const last = this.calEdit === e.id && c.task ? [...(c.task.events || [])].reverse().find((x) => ["answer", "question", "error"].includes(x.kind)) : null;
+      return `<div class="h-row h-calrow${this.calEdit === e.id ? " on" : ""}" data-h="caledit" data-id="${esc(e.id)}" style="grid-template-columns:1fr auto"><div class="t" style="white-space:normal">${esc(e.text)}<small>${esc(AG_NAME[e.agent] || e.agent)} · ${esc(schedText(c))}${esc(nx)}</small></div><div class="m">${pill(c)}</div></div>${last ? `<div class="h-doc h-callast">${C.md(String(last.data?.text || "").slice(0, 700))}</div>` : ""}`;
+    });
+    const macRows = mac.map((c, i) => {
       const nx = c.next?.[0] ? `następnie ${when(c.next[0], now)}` : "";
       let strip = "";
       if (c.movable && c.when?.[0]) {
@@ -506,15 +668,34 @@ export class HallUI {
         const pos = ((w.h * 60 + w.m) / 1440) * 100;
         strip = `<div class="h-strip" data-strip="${i}">${[0, 6, 12, 18].map((h) => `<span style="left:${(h / 24) * 100}%"></span>`).join("")}<b style="left:${pos}%">${w.h}:${pad(w.m)}</b></div>`;
       }
-      return `<div class="h-row" style="grid-template-columns:1fr auto"><div class="t" style="white-space:normal">${esc(c.title)}<small>${esc(AG_NAME[c.agent] || c.agent)} · ${esc(schedText(c))}${nx ? " · " + esc(nx) : ""}</small>${strip}</div><div class="m">${status}</div></div>`;
+      const open = this.calChg === c.id;
+      const k = `chg:${c.id}`;
+      return `<div class="h-row" style="grid-template-columns:1fr auto"><div class="t" style="white-space:normal">${esc(c.title)}<small>${esc(AG_NAME[c.agent] || c.agent)} · ${esc(schedText(c))}${nx ? " · " + esc(nx) : ""}</small>${strip}</div><div class="m h-calm">${pill(c)}<button class="h-link" data-h="calchg" data-id="${esc(c.id)}">${open ? "Zamknij" : "Zmień"}</button></div></div>${open ? `<div class="h-calchg"><textarea class="h-field" rows="2" data-enter="calchg" data-id="${esc(c.id)}" data-draft="${esc(k)}" placeholder="Co zmienić? Np. przesuń na 6:00, wyłącz albo uruchom teraz">${esc(this.drafts[k] || "")}</textarea>${this.whoPick("chg:who")}<div class="h-btns"><button class="h-btn pri" data-h="calchgsend" data-id="${esc(c.id)}">Wyślij agentowi</button></div></div>` : ""}`;
     });
+    const f = (k, d) => this.drafts[`cal:${k}`] ?? d;
+    const today = new Date(now);
+    const iso = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    const rep = f("rep", "daily");
+    const editing = this.calEdit && own.some((c) => c.plan.id === this.calEdit);
+    const opt = (v, l, cur) => `<option value="${v}"${String(v) === String(cur) ? " selected" : ""}>${l}</option>`;
+    const REPN = [["once", "raz"], ["daily", "codziennie"], ["weekdays", "w dni robocze"], ["weekly", "co tydzień"]];
+    const WD = [[1, "pon"], [2, "wt"], [3, "śr"], [4, "czw"], [5, "pt"], [6, "sob"], [0, "niedz"]];
+    const form = `<div class="h-sec"><i>${editing ? "Zmień wpis" : "Dodaj do kalendarza"}</i><textarea class="h-field" rows="2" data-enter="calsave" data-draft="cal:text" placeholder="Co ma zrobić agent? Np. sprawdź pogodę w Gzowie i napisz mi, jeśli będzie padać">${esc(f("text", ""))}</textarea><div class="h-form"><input class="h-in" type="time" step="300" data-draft="cal:time" value="${esc(f("time", "08:00"))}"><select class="h-in" data-draft="cal:rep">${REPN.map(([v, l]) => opt(v, l, rep)).join("")}</select>${rep === "weekly" ? `<select class="h-in" data-draft="cal:wday">${WD.map(([v, l]) => opt(v, l, f("wday", 1))).join("")}</select>` : ""}${rep === "once" ? `<input class="h-in" type="date" min="${iso}" data-draft="cal:day" value="${esc(f("day", iso))}">` : ""}</div>${this.whoPick("cal:who")}${this.calErr ? `<div class="h-note h-err">${esc(this.calErr)}</div>` : ""}<div class="h-btns"><button class="h-btn pri" data-h="calsave">${editing ? "Zapisz" : "Dodaj"}</button>${editing ? `<button class="h-btn" data-h="caldel" data-id="${esc(this.calEdit)}">Usuń</button><button class="h-btn" data-h="calcancel">Anuluj</button>` : ""}</div></div>`;
     return {
       title: "Kalendarz agentów",
-      sub: "co chodzi samo i kiedy, robot sprawdza, czy poszło",
+      sub: "co agenci robią sami i kiedy, robot sprawdza, czy poszło",
       color: "var(--fg)",
       square: true,
-      body: `<div class="h-sec">${rows.join("") || '<div class="h-note">Mac jeszcze nie przysłał harmonogramu.</div>'}</div><div class="h-sec h-note">Godzinę automatu, który chodzi codziennie o stałej porze, przestawisz, przeciągając ją na pasku.</div>`,
-      after: (el) => this.bindStrips(el, items),
+      body: `${own.length ? `<div class="h-sec"><i>Twoje wpisy</i>${ownRows.join("")}</div>` : ""}${form}<div class="h-sec"><i>Automaty na Macu</i>${macRows.join("") || '<div class="h-note">Mac jeszcze nie przysłał harmonogramu.</div>'}</div>`,
+      after: (el) => {
+        this.bindStrips(el, mac);
+        if (this.calFocus) {
+          this.calFocus = false;
+          const ta = el.querySelector('[data-draft="cal:text"]');
+          ta?.scrollIntoView({ block: "nearest" });
+          ta?.focus({ preventScroll: true });
+        }
+      },
     };
   }
 
@@ -717,12 +898,22 @@ export class HallUI {
     const t = C.task(id);
     if (!t) return null;
     const ev = [...(t.events || [])].reverse().find((e) => ["answer", "question", "error", "progress"].includes(e.kind));
+    let wait = "";
+    if (t.status === "new" && t.src === "jurek") {
+      const ags = String(t.agents || "").split(",").filter(Boolean);
+      const on = C.online();
+      if (ags.every((a) => a === "houston" || !on[a])) {
+        const why = ags.map((a) => (a === "houston" ? "Houston bierze prośby dopiero, gdy napiszesz do niego w ChatGPT." : `${AG[a]?.name || a} na Macu teraz nie odpowiada.`)).join(" ");
+        const alt = ["codex", "claude"].filter((a) => on[a] && !ags.includes(a));
+        wait = `<div class="h-sec"><i>Czemu czeka</i><div class="h-text">${esc(why)}</div>${alt.length ? `<div class="h-btns">${alt.map((a) => `<button class="h-btn pri" data-h="handto" data-id="${esc(t.id)}" data-who="${a}">Daj ${a === "codex" ? "Codexowi" : "Claude'owi"}</button>`).join("")}</div>` : ""}</div>`;
+      }
+    }
     return {
       title: t.node.startsWith("hala:") ? `Do: ${AG_NAME[t.node.slice(5)] || t.node.slice(5)}` : "Prośba",
       sub: `${TST[t.status] || t.status}${t.agent ? " · " + (AG_NAME[t.agent] || t.agent) : ""} · ${ago(t.created, C.now())}`,
       color: AG[t.agent]?.color || "var(--fg3)",
       square: true,
-      body: `<div class="h-text">${esc((t.data?.text || "").slice(0, 600))}</div>${ev ? `<div class="h-sec"><i>${ev.kind === "progress" ? "Teraz" : "Odpowiedź"}</i><div class="h-doc">${C.md(String(ev.data?.text || "").slice(0, 900))}</div></div>` : ""}${t.agent && AG[t.agent]?.chat ? `<div class="h-btns"><button class="h-btn" data-h="agent" data-id="${t.agent}">Otwórz rozmowę</button></div>` : ""}`,
+      body: `<div class="h-text">${esc((t.data?.text || "").slice(0, 600))}</div>${wait}${ev ? `<div class="h-sec"><i>${ev.kind === "progress" ? "Teraz" : "Odpowiedź"}</i><div class="h-doc">${C.md(String(ev.data?.text || "").slice(0, 900))}</div></div>` : ""}${t.agent && AG[t.agent]?.chat ? `<div class="h-btns"><button class="h-btn" data-h="agent" data-id="${t.agent}">Otwórz rozmowę</button></div>` : ""}`,
     };
   }
 
@@ -747,13 +938,13 @@ export class HallUI {
       const key = "idea";
       return {
         title: "01 Pomysł",
-        sub: "opisz rolkę, Claude ją zrobi i przyśle do Twojego review",
+        sub: "opisz rolkę, agent ją zrobi i przyśle do Twojego review",
         color: "var(--fg)",
         square: true,
-        body: `<textarea class="h-field" rows="3" data-enter="idea" data-draft="${key}" placeholder="Np. rolka o Gzowo Link: listonosz w hali, beat na każdą kopertę">${esc(this.drafts[key] || "")}</textarea><div class="h-btns"><button class="h-btn pri" data-h="idea">Na taśmę</button></div><div class="h-sec"><i>Pomysły na taśmie</i>${list}</div>`,
+        body: `<textarea class="h-field" rows="3" data-enter="idea" data-draft="${key}" placeholder="Np. rolka o Gzowo Link: listonosz w hali, beat na każdą kopertę">${esc(this.drafts[key] || "")}</textarea>${this.editorPick("Montuje")}<div class="h-btns"><button class="h-btn pri" data-h="idea">Na taśmę</button></div><div class="h-sec"><i>Pomysły na taśmie</i>${list}</div>`,
       };
     }
-    const sub = { material: "muzyka i nagrania", montaz: "Claude montuje i poprawia", review: "tu oceniasz Ty", odbior: "zatwierdzone, czekają na publikację", publikacja: "gotowe rolki" }[id];
+    const sub = { material: "muzyka i nagrania", montaz: "agent montuje i poprawia", review: "tu oceniasz Ty", odbior: "zatwierdzone, czekają na publikację", publikacja: "gotowe rolki" }[id];
     return { title: `${REEL_IDX[id]} ${STAGE[id]}`, sub, color: "var(--fg)", square: true, body: list };
   }
 
@@ -767,15 +958,31 @@ export class HallUI {
     const fb = (r.feedback || []).map((f) => this.row(esc(f.text), ago(f.ts, C.now()), "")).join("");
     const key = `fb:${id}`;
     const review = r.stage === "review" || r.stage === "montaz";
+    const t = r.task ? C.task(r.task) : null;
+    let job = "";
+    if (t) {
+      const ag = t.agent || r.worker || String(t.agents || "").split(",")[0] || "claude";
+      const who = AG[ag]?.name || ag;
+      const last = [...(t.events || [])].reverse().find((e) => ["answer", "question", "error", "progress"].includes(e.kind));
+      const txt = String(last?.data?.text || "");
+      if (t.status === "needs" || t.status === "failed") {
+        const k = `ans:${t.id}`;
+        job = `<div class="h-sec"><i>${t.status === "needs" ? `${esc(who)} pyta` : esc(who)}</i><div class="h-doc">${C.md(txt.slice(0, 1400))}</div><textarea class="h-field" rows="2" data-enter="answer" data-id="${esc(t.id)}" data-draft="${k}" placeholder="${t.status === "needs" ? "Odpowiedz" : "Np. spróbuj jeszcze raz"}">${esc(this.drafts[k] || "")}</textarea><div class="h-btns"><button class="h-btn pri" data-h="answer" data-id="${esc(t.id)}">Odpowiedz</button></div></div>`;
+      } else if (["new", "taken", "followup"].includes(t.status)) {
+        const now = t.status === "taken" ? txt || "Pracuje" : !C.online()[ag] ? `${who} na Macu teraz nie odpowiada. Rolka poczeka, aż wróci.` : "Czeka w kolejce";
+        job = `<div class="h-sec"><i>${esc(who)}</i><div class="h-now">${esc(now)}</div></div>`;
+      }
+    }
     return {
       title: r.title,
-      sub: `${STAGE[r.stage] || r.stage}${r.project ? " · " + r.project : ""}`,
+      sub: `${STAGE[r.stage] || r.stage}${r.project ? " · " + r.project : ""}${r.worker ? " · " + (AG[r.worker]?.name || r.worker) : ""}`,
       color: "var(--fg)",
       square: true,
       body: `${media ? `<video class="h-video" src="${media}" controls playsinline preload="metadata"${thumb ? ` poster="${thumb}"` : ""}></video>` : thumb ? `<img class="h-video" src="${thumb}" alt="">` : r.preview || r.thumb ? '<div class="h-note">Wczytuję podgląd…</div>' : '<div class="h-note">Podgląd pojawi się, gdy Mac go przygotuje.</div>'}
+      ${job}
       ${r.idea ? `<div class="h-sec"><i>Pomysł</i><div class="h-text">${esc(r.idea)}</div></div>` : ""}
       ${fb ? `<div class="h-sec"><i>Twoje uwagi</i>${fb}</div>` : ""}
-      ${review ? `<div class="h-sec"><textarea class="h-field" rows="2" data-enter="feedback" data-id="${esc(id)}" data-draft="${key}" placeholder="Co poprawić?">${esc(this.drafts[key] || "")}</textarea><div class="h-btns">${r.stage === "review" ? `<button class="h-btn pri" data-h="approve" data-id="${esc(id)}">Zatwierdź</button>` : ""}<button class="h-btn" data-h="feedback" data-id="${esc(id)}">Wyślij uwagi</button></div></div>` : ""}
+      ${review ? `<div class="h-sec"><textarea class="h-field" rows="2" data-enter="feedback" data-id="${esc(id)}" data-draft="${key}" placeholder="Co poprawić?">${esc(this.drafts[key] || "")}</textarea>${this.editorPick("Poprawia")}<div class="h-btns">${r.stage === "review" ? `<button class="h-btn pri" data-h="approve" data-id="${esc(id)}">Zatwierdź</button>` : ""}<button class="h-btn" data-h="feedback" data-id="${esc(id)}">Wyślij uwagi</button></div></div>` : ""}
       ${r.file ? `<div class="h-sec h-note">${esc(r.file.replace(/^\/Users\/[^/]+/, "~"))}</div>` : ""}`,
       after: (el) => {
         const v = el.querySelector("video");
