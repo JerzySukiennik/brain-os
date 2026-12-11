@@ -1,0 +1,30 @@
+name = "brain-os"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+workers_dev = true
+preview_urls = false
+
+[[kv_namespaces]]
+binding = "STATUS"
+id = "bbe9435a26794af4afcb4ca7fe11cd9f"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "brain-os"
+database_id = "1568d283-1c4a-48a0-8f1c-2dbe8809d336"
+
+[[durable_objects.bindings]]
+name = "PETITE"
+class_name = "Petite"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Petite"]
+
+[[durable_objects.bindings]]
+name = "HALL"
+class_name = "Hall"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Hall"]
