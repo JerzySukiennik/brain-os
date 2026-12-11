@@ -1,0 +1,9 @@
+{
+  "name": "brain-os-mac",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0",
+    "zod": "^4.0.0"
+  }
+}
