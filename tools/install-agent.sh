@@ -110,6 +110,7 @@ cat > "$CPLIST" <<EOF
 EOF
 for L in "$LABEL:$PLIST" "$HLABEL:$HPLIST" "$CLABEL:$CPLIST"; do
   launchctl bootout "gui/$(id -u)/${L%%:*}" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "${L#*:}"
+  for i in 1 2 3 4 5 6; do launchctl bootstrap "gui/$(id -u)" "${L#*:}" 2>/dev/null && break; sleep 1; done
+  launchctl print "gui/$(id -u)/${L%%:*}" >/dev/null 2>&1 || { echo "could not load ${L%%:*}"; exit 1; }
 done
 echo "installed $LABEL, $HLABEL, $CLABEL and $BIN"
