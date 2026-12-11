@@ -1,5 +1,5 @@
 // Gzowo Labs hall overlay: small matte cards beside objects (agents and their threads, calendar with draggable times, shipped, limits, library, racks, mailroom, project and reel lines, parcels), reply bubbles, hover tips, the replay bar and the sound switch.
-import { AG_NAME } from "./world.js";
+import { AG_NAME } from "./world.js?v=2";
 
 export const AG = {
   claude: { name: "Claude", role: "Claude Code na Macu", color: "#d97757", chat: true },

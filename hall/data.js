@@ -1,5 +1,5 @@
 // Gzowo Labs hall data: snapshot, live activity over a WebSocket with polling fallback, today's history for replay, and per-agent views derived from activity, sessions and queue tasks.
-import { iconFor } from "./screens.js";
+import { iconFor } from "./screens.js?v=2";
 
 const QUIET = new Set(["idle", "task-done", "task-needs", "task-failed", "commit", "deploy", "lesson", "reel", "cal", "mail-in", "mail-out"]);
 

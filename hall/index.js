@@ -1,11 +1,11 @@
 // Gzowo Labs hall: the live 3D warehouse view of Brain OS. Agents sit at desks and type while they work, walk to the calendar, shelf, library, mailroom and dock when they act, requests ride a belt as parcels, projects and reels move along their lines, and every object opens a small card.
 import * as THREE from "three";
-import { World, DESKS, DESK_Z, CHAIR_Z, SPOTS, BELTS, PROJ_ST, REEL_ST, LIB, PAL, AG_NAME, canvasTex, ellipsize, wrap, FONT } from "./world.js";
-import { Bot, Grid } from "./bots.js";
-import { Monitor } from "./screens.js";
-import { HallData, viewOf } from "./data.js";
-import { HallUI, AG, ago, hm } from "./ui.js";
-import { HallAudio } from "./audio.js";
+import { World, DESKS, DESK_Z, CHAIR_Z, SPOTS, BELTS, PROJ_ST, REEL_ST, LIB, PAL, AG_NAME, canvasTex, ellipsize, wrap, FONT } from "./world.js?v=2";
+import { Bot, Grid } from "./bots.js?v=2";
+import { Monitor } from "./screens.js?v=2";
+import { HallData, viewOf } from "./data.js?v=2";
+import { HallUI, AG, ago, hm } from "./ui.js?v=2";
+import { HallAudio } from "./audio.js?v=2";
 
 const AZ = 0.36;
 const POLAR = 0.96;
@@ -56,7 +56,7 @@ class Hall {
     if (!document.querySelector('link[data-hall-css]')) {
       const l = document.createElement("link");
       l.rel = "stylesheet";
-      l.href = new URL("./hall.css", import.meta.url).href;
+      l.href = new URL("./hall.css?v=2", import.meta.url).href;
       l.dataset.hallCss = "1";
       document.head.appendChild(l);
     }

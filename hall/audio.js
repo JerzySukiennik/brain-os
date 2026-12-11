@@ -1,6 +1,6 @@
 // Sound of the Gzowo Labs hall: positional one-shots for what agents do, quiet beds (room, typing, server hum, belts, clock) that follow the camera, and Jurek's private instrumental playlist streamed from the Worker.
 import * as THREE from "three";
-import { DESKS, DESK_Z } from "./world.js";
+import { DESKS, DESK_Z } from "./world.js?v=2";
 
 const ONE = { step: 5, pin: 1, paper: 1, env: 1, box: 1, clack: 1, book: 1, stamp: 1, pop: 1, door: 1, truck: 1, desk: 1 };
 const UI = { open: "tap", tap: "tap", close: "close", send: "send", msg: "msg", ok: "ok", err: "err", click: "tap" };

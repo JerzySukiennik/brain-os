@@ -1351,7 +1351,7 @@ async function mountHall() {
   if (state.hall || state.hallLoading) return;
   state.hallLoading = true;
   try {
-    const { mountHall: mount } = await import("./hall/index.js?v=1");
+    const { mountHall: mount } = await import("./hall/index.js?v=2");
     state.hall = await mount($("#hall"), {
       API,
       token: state.token,

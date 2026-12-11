@@ -1,6 +1,6 @@
 // Gzowo Labs hall monitors: canvas screens on the agents' desks showing the live action (tool icon, text, project, progress with an estimate), dark when the agent is idle, redrawn only when their content changes.
 import * as THREE from "three";
-import { canvasTex, ellipsize, wrap, FONT } from "./world.js";
+import { canvasTex, ellipsize, wrap, FONT } from "./world.js?v=2";
 
 export function iconFor(a) {
   const s = `${a?.ref || ""} ${a?.label || ""}`;
