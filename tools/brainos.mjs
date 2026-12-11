@@ -1,8 +1,13 @@
-// brainos: talk to Jurek's agents through the Brain OS queue from any Claude session (messages to Houston are signed as coming from Claude) and file lessons into the shared brain of all his AIs.
-import { api, seal, openTask, newId } from "./bridge.mjs";
+// brainos: talk to Jurek's agents through the Brain OS queue from any Claude session (messages to Houston are signed as coming from Claude), file lessons into the shared brain of all his AIs and move reels along the hall's video line.
+import { api, seal, openTask, newId, API, HOME } from "./bridge.mjs";
+import { existsSync, readFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash, createHmac } from "node:crypto";
+import { join, basename } from "node:path";
+import { tmpdir } from "node:os";
 
 const [cmd, ...rest] = process.argv.slice(2);
-const WHO = { jurek: "Jurek", claude: "Claude", houston: "Houston", mac: "Mac" };
+const WHO = { jurek: "Jurek", claude: "Claude", houston: "Houston", codex: "Codex", mac: "Mac" };
 const STATUS = { new: "czeka", taken: "w toku", followup: "odpisano", needs: "pyta", done: "zrobione", failed: "nie wyszło", cancelled: "anulowane" };
 
 function flag(name) {
@@ -81,6 +86,36 @@ if (cmd === "houston") {
   if (!r.ok) throw new Error(`lekcje ${r.status}`);
   const ST = { new: "czeka", applied: "w brainie", skipped: "już było", failed: "nie wyszło", undo: "cofa się", undone: "cofnięta", stuck: "nie da się cofnąć" };
   console.log(r.data.lessons.slice(0, Number(rest[0]) || 12).map((l) => `#${l.id} · ${l.src} · ${l.kind}${l.project ? `:${l.project}` : ""} · ${ST[l.status] || l.status}${l.file ? ` · ${l.file}` : ""}\n  ${l.text}`).join("\n") || "Pusto.");
+} else if (cmd === "rolka") {
+  const STAGES = ["pomysl", "material", "montaz", "review", "odbior", "publikacja"];
+  const file = flag("--plik");
+  const title = flag("--tytul");
+  const project = flag("--projekt");
+  const note = flag("--notka");
+  let [id, stage] = rest;
+  if (!stage && STAGES.includes(id)) [id, stage] = [null, id];
+  if (!STAGES.includes(stage) || (!id && !file)) throw new Error("usage: brainos rolka [ID] pomysl|material|montaz|review|odbior|publikacja [--plik ŚCIEŻKA] [--tytul T] [--projekt P] [--notka N]");
+  if (file && !existsSync(file)) throw new Error(`nie ma pliku ${file}`);
+  id ||= createHash("sha1").update(file).digest("hex").slice(0, 10);
+  const body = { id, stage, by: "claude", ...(file ? { file } : {}), ...(title ? { title } : file ? { title: basename(file).replace(/\.(mp4|mov)$/i, "") } : {}), ...(project ? { project } : {}), ...(note ? { note } : {}) };
+  const ff = ["/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg"].find((f) => existsSync(f));
+  if (file && ff) {
+    const tok = createHmac("sha256", Buffer.from(readFileSync(join(HOME, "key"), "utf8").trim(), "hex")).update("brainos-tasks").digest("hex");
+    const put = async (name, path, type) => (await fetch(`${API}/h/media/${name}`, { method: "PUT", headers: { Authorization: `Bearer ${tok}`, "Content-Type": type }, body: readFileSync(path), signal: AbortSignal.timeout(180000) }).catch(() => null))?.ok;
+    const dir = mkdtempSync(join(tmpdir(), "rolka-"));
+    try {
+      const jpg = join(dir, "t.jpg");
+      execFileSync("/usr/bin/nice", ["-n", "15", ff, "-v", "error", "-ss", "1.2", "-i", file, "-frames:v", "1", "-vf", "scale=270:-2", "-q:v", "4", jpg]);
+      if (await put(`thumb-${id}.jpg`, jpg, "image/jpeg")) body.thumb = `thumb-${id}.jpg`;
+      const mp4 = join(dir, "p.mp4");
+      execFileSync("/usr/bin/nice", ["-n", "15", ff, "-v", "error", "-i", file, "-vf", "scale=540:-2", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-threads", "2", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", mp4]);
+      if (statSync(mp4).size < 24 << 20 && (await put(`prev-${id}.mp4`, mp4, "video/mp4"))) body.preview = `prev-${id}.mp4`;
+    } catch {}
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const r = await api("/h/reel", { method: "POST", body });
+  if (!r.ok) throw new Error(`rolka ${r.status} ${r.text}`);
+  console.log(`Rolka ${id} jest teraz na etapie ${stage}${body.preview ? ", podgląd wgrany" : ""}.${stage === "review" ? " Jurek obejrzy ją w hali przy stanowisku 04 i zatwierdzi albo dopisze uwagi." : ""}`);
 } else {
-  console.log('brainos houston "treść" [--czekaj SEK] | brainos imessage "odbiorca" "treść" | brainos watek ID | brainos lista [N] | brainos lekcja "treść" [--rodzaj R] [--projekt P] [--dlaczego D] | brainos lekcje [N]');
+  console.log('brainos houston "treść" [--czekaj SEK] | brainos imessage "odbiorca" "treść" | brainos watek ID | brainos lista [N] | brainos lekcja "treść" [--rodzaj R] [--projekt P] [--dlaczego D] | brainos lekcje [N] | brainos rolka [ID] ETAP [--plik P] [--tytul T]');
 }

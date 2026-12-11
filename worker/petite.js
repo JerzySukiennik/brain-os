@@ -2,6 +2,7 @@
 import { DurableObject } from "cloudflare:workers";
 import Anthropic from "@anthropic-ai/sdk";
 import { json, text, te, hex, same, readJSON } from "./util.js";
+import { hallEmit } from "./hall.js";
 
 const GATE = "claude-haiku-5-5";
 const JUDGE = "claude-opus-5-5";
@@ -54,6 +55,10 @@ export class Petite extends DurableObject {
     if (m.t === "result" && m.id) {
       const done = this.wait.get(m.id);
       if (done) { this.wait.delete(m.id); done(m); }
+      return;
+    }
+    if (m.t === "event" && ["mail-in", "mail-out", "cal", "error"].includes(m.kind)) {
+      await hallEmit(this.env, [{ agent: "link", kind: m.kind, label: m.label, project: m.chat, ref: m.ref }]).catch(() => {});
       return;
     }
     if (m.t === "hello") await this.ctx.storage.put("hello", { wa: String(m.wa || ""), school: +m.school || 0, calendar: !!m.calendar, host: String(m.host || ""), at: Date.now() });

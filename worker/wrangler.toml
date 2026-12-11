@@ -20,3 +20,11 @@ class_name = "Petite"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Petite"]
+
+[[durable_objects.bindings]]
+name = "HALL"
+class_name = "Hall"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Hall"]

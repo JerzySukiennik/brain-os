@@ -298,6 +298,11 @@ body:not([data-mode="map"]) .os { grid-template-columns: var(--nav) 1fr; }
 body:not([data-mode="map"]) #side, body:not([data-mode="map"]) #stage, body:not([data-mode="map"]) #panel { display: none; }
 body:not([data-mode="map"]) #nav { display: block; }
 body:not([data-mode="map"]) #view { display: block; }
+.hallv { display: none; position: relative; overflow: hidden; min-width: 0; grid-column: 1 / -1; }
+body[data-mode="hala"] .os { grid-template-columns: 1fr; }
+body[data-mode="hala"] #nav, body[data-mode="hala"] #view { display: none; }
+body[data-mode="hala"] #hall { display: block; }
+.hall-fail { position: absolute; inset: 0; display: grid; place-items: center; color: var(--fg2); }
 .nav { border-right: 1px solid var(--border); overflow-y: auto; padding: 16px 12px 40px; scrollbar-width: none; }
 .nav::-webkit-scrollbar { display: none; }
 .view { position: relative; overflow: hidden; min-width: 0; }
@@ -479,6 +484,7 @@ mark { background: var(--line2); color: var(--fg); border-radius: 3px; padding: 
   body:not([data-mode="map"]) #nav { display: none; }
   body[data-mode="brain"].m-nav #nav, body[data-mode="chat"].m-convs #nav { display: block; }
   body[data-mode="brain"].m-nav #view { display: none; }
+  body[data-mode="hala"] #nav, body[data-mode="hala"] #view { display: none !important; }
   body[data-mode="chat"].m-convs #nav { position: fixed; top: calc(var(--vt, 0px) + var(--bar)); left: 0; right: 0; bottom: 0; z-index: 8; background: var(--bg); border: 0; padding: 14px 14px 40px; }
   .nav { border: 0; }
   .chat-top { gap: 8px; padding: 10px 14px 0; justify-content: space-between; }

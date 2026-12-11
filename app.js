@@ -2,8 +2,8 @@
 const NS = "http://www.w3.org/2000/svg";
 const API = ["localhost", "127.0.0.1"].includes(location.hostname) ? "http://127.0.0.1:8799" : "https://brain-os.kalakasanyt.workers.dev";
 const STATUS_URL = API + "/s";
-const AG = { claude: "Claude", houston: "Houston", mac: "Mac", jurek: "Ty", system: "Brain OS" };
-const AG_ACC = { claude: "Claude'a", houston: "Houstona", mac: "Maca" };
+const AG = { claude: "Claude", houston: "Houston", codex: "Codex", mac: "Mac", jurek: "Ty", system: "Brain OS" };
+const AG_ACC = { claude: "Claude'a", houston: "Houstona", codex: "Codexa", mac: "Maca" };
 const AG_NODE = { claude: "claudecode", houston: "houston" };
 const OPEN_ST = ["new", "taken", "followup", "needs"];
 const te = new TextEncoder();
@@ -45,6 +45,7 @@ const state = {
   lessons: { list: [], byId: new Map(), loaded: false, filter: "all", src: "", kind: "zasada", project: "", draft: "", t: 0 },
 };
 let ENC = null;
+if (["localhost", "127.0.0.1"].includes(location.hostname)) window.__bos = state;
 
 async function deriveRaw(pw, salt, iter) {
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
@@ -129,7 +130,11 @@ function start(instant) {
   pollLive();
   syncTasks();
   schedulePackets();
-  setMode(localStorage.getItem("brainos.mode") || (mobile() ? "chat" : "map"));
+  if (!localStorage.getItem("brainos.hall")) {
+    localStorage.setItem("brainos.hall", "1");
+    localStorage.setItem("brainos.mode", "hala");
+  }
+  setMode(localStorage.getItem("brainos.mode") || "hala");
   let t;
   new ResizeObserver(() => {
     clearTimeout(t);
@@ -944,7 +949,7 @@ async function syncTasks() {
   try {
     const j = await tapi(`/t?since=${state.taskSince}`);
     const seen = j.seen || {};
-    const online = { claude: j.now - (seen.claude || 0) < 90000, houston: j.now - (seen.houston || 0) < 4 * 864e5, mac: j.now - (seen.mac || 0) < 90000 };
+    const online = { claude: j.now - (seen.claude || 0) < 90000, houston: j.now - (seen.houston || 0) < 4 * 864e5, mac: j.now - (seen.mac || 0) < 90000, codex: j.now - (seen.codex || 0) < 90000 };
     let changed = JSON.stringify(online) !== JSON.stringify(state.online);
     state.online = online;
     for (const t of j.tasks) {
@@ -994,9 +999,32 @@ async function sendAsk() {
   syncTasks();
 }
 
+async function newTaskFor(node, agents, text, ctx) {
+  const id = hexOf(crypto.getRandomValues(new Uint8Array(8)));
+  const t = { id, node, agents: agents.join(","), status: "new", agent: null, src: "jurek", created: Date.now(), updated: 0, data: { text, ctx }, events: [], local: true };
+  state.tasks.set(id, t);
+  renderTasks();
+  try {
+    await tapi("/t", { id, node, agents, src: "jurek", body: await sealObj({ text, ctx }) });
+    t.local = false;
+  } catch {
+    t.status = "failed";
+    t.events.push({ id: "x" + id, who: "system", kind: "error", data: { text: "Nie wysłało się. Sprawdź internet i spróbuj jeszcze raz." } });
+    renderTasks();
+    return t;
+  }
+  syncTasks();
+  return t;
+}
+
 async function sendReply(id) {
   const inp = [...document.querySelectorAll(`input[data-reply="${id}"]`)].find((x) => x.value.trim());
   const text = inp?.value.trim();
+  if (!text || !state.tasks.get(id)) return;
+  return replyTask(id, text);
+}
+
+async function replyTask(id, text) {
   const t = state.tasks.get(id);
   if (!text || !t) return;
   t.events.push({ id: "r" + Date.now(), who: "jurek", kind: "reply", data: { text } });
@@ -1120,6 +1148,7 @@ function applyPrefs() {
 function toggleTheme() {
   localStorage.setItem("brainos.theme", state.theme === "grafit" ? "kreda" : "grafit");
   applyPrefs();
+  state.hall?.setTheme(state.theme);
 }
 function toggleIcons() {
   localStorage.setItem("brainos.icons", state.iconMode === "color" ? "mono" : "color");
@@ -1230,7 +1259,8 @@ function bind() {
     } else if (k === "/" && state.mode === "brain") {
       e.preventDefault();
       $("#bq")?.focus();
-    } else if (k === "p") setMode("map");
+    } else if (k === "h") setMode("hala");
+    else if (k === "p") setMode("map");
     else if (k === "c") setMode("chat");
     else if (k === "b") setMode("brain");
     else if (k === "l") setMode("lessons");
@@ -1253,7 +1283,7 @@ function bind() {
 }
 
 /* Views: chat with the brain, brain files, lessons */
-const MODES = ["map", "chat", "brain", "lessons"];
+const MODES = ["hala", "map", "chat", "brain", "lessons"];
 const LST = { new: ["Czeka na wpis", "wait"], applied: ["W brainie", "live"], skipped: ["Już było w brainie", "done"], failed: ["Nie wyszło", "err"], undo: ["Cofa się", "wait"], undone: ["Cofnięta", "sleep"], stuck: ["Nie da się cofnąć", "err"] };
 const LSRC = { claude: "od Claude'a", chatgpt: "od ChatGPT", houston: "od Houstona", codex: "od Codexa", czat: "z czatu", zniwa: "z nocnych żniw", jurek: "od Ciebie" };
 const LSRC_NAME = { claude: "Claude", chatgpt: "ChatGPT", houston: "Houston", codex: "Codex", czat: "Czat Brain OS", zniwa: "Nocne żniwa", jurek: "Ty" };
@@ -1283,13 +1313,19 @@ const foldTxt = (s) => String(s || "").toLowerCase().replace(/ł/g, "l").normali
 const kb = (n) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1).replace(".", ",")} KB`);
 
 function setMode(m) {
-  if (!MODES.includes(m)) m = "map";
+  if (!MODES.includes(m)) m = "hala";
   const prev = state.mode;
   state.mode = m;
   localStorage.setItem("brainos.mode", m);
   document.body.dataset.mode = m;
   document.body.classList.remove("m-convs");
   paintSeg();
+  state.hall?.setVisible(m === "hala");
+  if (m === "hala") {
+    document.body.classList.remove("m-nav");
+    mountHall();
+    return;
+  }
   if (m === "map") {
     document.body.classList.remove("m-nav");
     requestAnimationFrame(() => {
@@ -1309,6 +1345,37 @@ function setMode(m) {
     if (!state.chat.loaded) openConv(state.chat.conv);
     loadConvs();
   }
+}
+
+async function mountHall() {
+  if (state.hall || state.hallLoading) return;
+  state.hallLoading = true;
+  try {
+    const { mountHall: mount } = await import("./hall/index.js?v=1");
+    state.hall = await mount($("#hall"), {
+      API,
+      token: state.token,
+      theme: () => state.theme,
+      esc,
+      md,
+      online: () => state.online,
+      tasks: () => [...state.tasks.values()],
+      createTask: newTaskFor,
+      reply: replyTask,
+      syncTasks,
+      loadBrainList,
+      loadLessons,
+      brainFiles: () => state.brain.files,
+      lessons: () => state.lessons.list,
+      openBrain: (path) => openDoc(path),
+      undoLesson,
+    });
+    state.hall.setVisible(state.mode === "hala");
+  } catch (e) {
+    console.error(e);
+    $("#hall").innerHTML = `<p class="hall-fail">Hala się nie wczytała. Odśwież stronę.</p>`;
+  }
+  state.hallLoading = false;
 }
 
 function paintSeg() {

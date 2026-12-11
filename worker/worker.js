@@ -3,11 +3,12 @@ import { CORS, JSONH, te, json, text, b64e, b64d, b64url, rid, sha, fail, same, 
 import { brainRoute, lessonsRoute, search, readFile, agentContext, addLesson, KINDS } from "./brain.js";
 import { chatRoute } from "./chat.js";
 import { Petite, linkRoute, linkTool, LINK_TOOLS, petite, petiteState } from "./petite.js";
+import { Hall, hallRoute, hallEmit } from "./hall.js";
 
-export { Petite };
+export { Petite, Hall };
 
-const AGENTS = ["claude", "houston", "mac"];
-const WHO = { jurek: "Jurek", claude: "Claude", houston: "Houston", mac: "Mac", system: "System" };
+const AGENTS = ["claude", "houston", "mac", "codex"];
+const WHO = { jurek: "Jurek", claude: "Claude", houston: "Houston", mac: "Mac", codex: "Codex", system: "System" };
 const STATUS_PL = { new: "nowe", taken: "w toku", followup: "Jurek odpisał", needs: "czeka na Jurka", done: "zrobione", failed: "nie wyszło", cancelled: "anulowane" };
 const STALE = 20 * 60 * 1000;
 const VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"];
@@ -55,6 +56,7 @@ async function createTask(env, ctx, t) {
     .run();
   if (r.meta.changes !== 1) return { error: "exists" };
   if (agents.includes("houston")) ctx.waitUntil(wake(env, t.id));
+  ctx.waitUntil(hallEmit(env, [{ agent: t.src, kind: "task", ref: t.id, label: t.node, project: agents.join(",") }]).catch(() => {}));
   return { ok: true, id: t.id, created: now };
 }
 
@@ -85,6 +87,7 @@ async function addEvent(env, ctx, id, j) {
   if (kind !== "cancel") stmts.push(env.DB.prepare("INSERT INTO events (task, ts, who, kind, body) VALUES (?1, ?2, ?3, ?4, ?5)").bind(id, now, who, kind, j.body));
   await env.DB.batch(stmts);
   if (status === "followup" && task.agent === "houston") ctx.waitUntil(wake(env, id));
+  if (status !== task.status && ["taken", "done", "needs", "failed"].includes(status) && who !== "jurek") ctx.waitUntil(hallEmit(env, [{ agent: who, kind: `task-${status}`, ref: id, label: task.node }]).catch(() => {}));
   return { ok: true, status };
 }
 
@@ -454,6 +457,7 @@ async function mcpRoute(req, env, ctx, url) {
         env.DB.prepare("DELETE FROM calls WHERE ts < ?1").bind(now - 30 * 864e5),
       ]).catch(() => {})
     );
+    ctx.waitUntil(hallEmit(env, calls.map((x) => ({ agent: who, kind: "tool", label: `${String(x.params.name).slice(0, 40)}${arg(x.params.arguments) ? `: ${arg(x.params.arguments)}` : ""}`, ref: String(x.params.name).slice(0, 40) }))).catch(() => {}));
   }
   if (Array.isArray(m)) {
     const res = (await Promise.all(m.map((x) => rpc(x, env, ctx)))).filter(Boolean);
@@ -654,6 +658,7 @@ export default {
     if (url.pathname === "/c" || url.pathname.startsWith("/c/")) return chatRoute(req, env, ctx, url, { newTask, presence, status: statusText });
     if (url.pathname === "/mcp") return mcpRoute(req, env, ctx, url);
     if (url.pathname.startsWith("/p/")) return linkRoute(req, env, ctx, url);
+    if (url.pathname.startsWith("/h/")) return hallRoute(req, env, ctx, url, { newTask });
     const o = await oauthRoute(req, env, url);
     if (o) return o;
     return text("not found", 404);

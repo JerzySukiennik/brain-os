@@ -32,12 +32,28 @@ let redial = null;
 const wa = startWhatsApp({
   home: HOME,
   log,
-  onIncoming: (got) => { if (SCHOOL.has(got.chat)) schedule(got.chat, got.ts); },
+  onIncoming: (got) => {
+    if (SCHOOL.has(got.chat)) schedule(got.chat, got.ts);
+    event("mail-in", `WhatsApp: ${chatTitle(got.chat)}`, "whatsapp");
+  },
   onState: () => hello(),
 });
 
 function send(body) {
   try { if (bridge && bridge.readyState === 1) bridge.send(JSON.stringify(body)); } catch (err) {}
+}
+
+function chatTitle(jid) {
+  try { return wa.store.list().find((c) => c.jid === jid)?.title || "czat"; } catch (err) { return "czat"; }
+}
+
+const lastEvent = new Map();
+function event(kind, label, ref) {
+  const k = `${kind}:${label}`;
+  if (Date.now() - (lastEvent.get(k) || 0) < 20000) return;
+  lastEvent.set(k, Date.now());
+  if (lastEvent.size > 200) lastEvent.clear();
+  send({ t: "event", kind, label: String(label).slice(0, 80), ref });
 }
 
 function hello() {
@@ -102,10 +118,18 @@ async function call(tool, a) {
   if (tool === "status") return { host: hostname(), wa: wa.state(), ...wa.store.counts(), school: SCHOOL.size, calendar: !!cal, waiting: waiting.size, access: await checkAccess() };
   if (tool === "wa.chats") return { chats: wa.chats(a.query, a.limit) };
   if (tool === "wa.read") return wa.read(a.chat, a.hours, a.limit);
-  if (tool === "wa.send") return wa.send(a.chat, a.text);
+  if (tool === "wa.send") {
+    const r = await wa.send(a.chat, a.text);
+    event("mail-out", `WhatsApp do ${r?.chat || a.chat}`, "whatsapp_send");
+    return r;
+  }
   if (tool === "im.chats") return { chats: imsgChats(a.query, a.limit) };
   if (tool === "im.read") return imsgRead(a.chat, a.hours, a.limit);
-  if (tool === "im.send") return imsgSend(a.to, a.text);
+  if (tool === "im.send") {
+    const r = await imsgSend(a.to, a.text);
+    event("mail-out", `iMessage do ${a.to}`, "send_imessage");
+    return r;
+  }
   if (tool === "people.find") return { people: people(a.name) };
   if (tool === "photos.search") {
     const r = photosSearch(a);
